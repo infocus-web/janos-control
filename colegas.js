@@ -43,7 +43,7 @@ function inTeam(c) {
 // Modo de la vista: "team" (personal y pagos) | "assign" (repartir eventos).
 const MODE_KEY = "janos_colegas_mode";
 let colMode = (() => { try { return localStorage.getItem(MODE_KEY) === "assign" ? "assign" : "team"; } catch { return "team"; } })();
-let assignMonth = "", assignSalon = "", assignOnlyFree = false;
+let assignMonth = "", assignSalon = "", assignOnlyFree = false, assignPerson = "";
 let assignKind = "event"; // "event" | "session" (sesiones de fotos)
 let assignWhen = "upcoming"; // "upcoming" | "past" (trabajos que ya pasaron, para cargarlos y pagarlos)
 // Sesiones de fotos leídas de Google Calendar (ahí se agendan: título
@@ -490,16 +490,22 @@ function distributorHtml() {
   const salons = [...new Set(all.map((it) => it.client.salon).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   if (assignMonth && !months.includes(assignMonth)) assignMonth = "";
   if (assignSalon && !salons.includes(assignSalon)) assignSalon = "";
-  const rows = all
+  const baseRows = all
     .filter((it) => !assignMonth || it.date.startsWith(assignMonth))
     .filter((it) => !assignSalon || it.client.salon === assignSalon)
     .filter((it) => !assignOnlyFree || !teamCoverages(it.client.id, team, kind).length);
+  // Tocar un chip del conteo filtra por esa persona ("__free" = sin asignar).
+  if (assignPerson && assignPerson !== "__free" && !people.some((p) => p.id === assignPerson)) assignPerson = "";
+  const rows = !assignPerson ? baseRows : baseRows.filter((it) => {
+    const cvs = teamCoverages(it.client.id, team, kind);
+    return assignPerson === "__free" ? !cvs.length : cvs.some((cv) => cv.colleague_id === assignPerson);
+  });
   // Quién ya trabaja cada día (para avisar si se superpone).
   const busy = new Map();
   data.coverages.filter((cv) => !isDebt(cv)).forEach((cv) => { const d = coverageDate(cv); if (!busy.has(d)) busy.set(d, new Map()); busy.get(d).set(cv.colleague_id, `${cv.client_id}:${cv.kind || "event"}`); });
   const counts = new Map(people.map((p) => [p.id, 0]));
   let free = 0;
-  rows.forEach((it) => { const cvs = teamCoverages(it.client.id, team, kind); if (!cvs.length) free++; cvs.forEach((cv) => counts.set(cv.colleague_id, (counts.get(cv.colleague_id) || 0) + 1)); });
+  baseRows.forEach((it) => { const cvs = teamCoverages(it.client.id, team, kind); if (!cvs.length) free++; cvs.forEach((cv) => counts.set(cv.colleague_id, (counts.get(cv.colleague_id) || 0) + 1)); });
   const monthName = (m) => { const t = new Intl.DateTimeFormat("es-AR", { month: "long", year: "numeric" }).format(new Date(`${m}-15T12:00:00`)); return t.charAt(0).toUpperCase() + t.slice(1); };
   const packName = (p) => ({ silver: "Silver", gold: "Golden", vip: "VIP", informal: "Informal" })[p] || p || "";
   const word = kind === "session" ? "sesión" : "evento";
@@ -574,8 +580,9 @@ function distributorHtml() {
         <label class="col-toggle"><input type="checkbox" data-col-assign-filter="free" ${assignOnlyFree ? "checked" : ""}> Solo sin asignar</label>
       </div>
       <div class="col-assign-counts">
-        <span class="col-chip ${free ? "warn" : "ok"}">Sin asignar: ${free}</span>
-        ${people.map((p) => `<span class="col-chip">${esc(p.name.split(/\s+/)[0])}: ${counts.get(p.id) || 0}</span>`).join("")}
+        <button class="col-chip ${free ? "warn" : "ok"} ${assignPerson === "__free" ? "col-chip-on" : ""}" data-col="assign-person" data-id="__free" aria-pressed="${assignPerson === "__free"}" title="Ver solo los que no tienen a nadie">Sin asignar: ${free}</button>
+        ${people.map((p) => `<button class="col-chip ${assignPerson === p.id ? "col-chip-on" : ""}" data-col="assign-person" data-id="${p.id}" aria-pressed="${assignPerson === p.id}" title="Ver solo los que cubre ${esc(p.name)}">${esc(p.name.split(/\s+/)[0])}: ${counts.get(p.id) || 0}</button>`).join("")}
+        ${assignPerson ? `<button class="col-chip action" data-col="assign-person" data-id="">✕ Ver todos</button>` : ""}
       </div>
       ${unmatchedHtml}
     </div>
@@ -1751,6 +1758,7 @@ const ACTIONS = {
   "share-drive": (id) => shareDrive(id),
   "repl-keep": (id) => keepCoverage(id),
   "assign-when": (w) => { assignWhen = w === "past" ? "past" : "upcoming"; assignMonth = ""; renderColleagues(); },
+  "assign-person": (id) => { assignPerson = assignPerson === id ? "" : (id || ""); renderColleagues(); },
   "assign-kind": (k) => { assignKind = k === "session" ? "session" : "event"; renderColleagues(); },
   "gcal-reload": () => loadGcalSessions(),
   "session-sync": (id) => syncSessionCoverage(id),
