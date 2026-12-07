@@ -707,7 +707,7 @@ export function colleaguesPanelHtml(client) {
         <button class="secondary-btn" data-col="assign" data-id="${client.id}">+ Asignar colega</button>
       </div>
     </div>
-    ${noFolder ? `<div class="col-warn">⚠ Este evento todavía no tiene carpeta de Drive. Creala con <b>«Crear carpeta en Drive»</b> (abajo) para que los colegas puedan subir las fotos.</div>` : ""}
+    ${noFolder ? `<div class="col-warn">⚠ Este evento todavía no tiene carpeta de Drive. Creala con <b>«Crear carpeta en Drive»</b> (arriba) para que los colegas puedan subir las fotos.</div>` : ""}
     ${covers.map((cv) => coverRowHtml(cv, client)).join("")}
     ${colleagueActivityHtml(client)}
   </div>`;

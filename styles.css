@@ -386,7 +386,6 @@ legend { padding: 0 6px; }
 .detail-title-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .detail-title h2 { margin: 5px 0; font-size: 22px; }
 .detail-title p { margin: 0; color: var(--muted); }
-.detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
 .detail-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 8px 0 4px; }
 .summary-box { background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 10px; }
 .summary-box span, .summary-box strong { display: block; }
@@ -914,4 +913,49 @@ button.col-chip:hover { filter: brightness(1.15); }
 .col-material .col-chip.warn { color: var(--amber); }
 .col-material .col-chip.action { color: var(--blue); }
 
-@media (max-width: 760px) { .detail-actions { justify-content: stretch; } .detail-actions > button { flex: 1 1 calc(50% - 4px); min-width: 0; min-height: 44px; white-space: normal; } }
+
+/* ── FICHA DEL CLIENTE: jerarquía y orden (07/12/2026) ── */
+.detail-wrap .detail-title h2 { margin: 4px 0 2px; font-size: 24px; letter-spacing: -.01em; }
+.detail-wrap .detail-title p { font-size: 13px; }
+
+/* Barra de acciones: colores originales, tamaño compacto */
+.detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 14px 0 14px; }
+.detail-actions > button { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 700; white-space: nowrap; box-shadow: none; }
+.detail-actions > .contacted, .detail-actions > .sent { flex-direction: row; gap: 6px; }
+.detail-actions > button small { font-size: 10.5px; font-weight: 500; }
+.detail-actions > .secondary-btn { margin-left: auto; }
+
+/* Rendir y progreso dentro del encabezado */
+.detail-rendir { display: inline-block; vertical-align: middle; margin-left: 10px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .02em; color: var(--gold); background: var(--gold-soft); border: 1px solid var(--gold-border); }
+.detail-progress { display: flex; align-items: center; gap: 8px; margin-top: 8px; max-width: 260px; }
+.detail-progress i { flex: 1; height: 3px; border-radius: 3px; background: var(--line-2); overflow: hidden; }
+.detail-progress b { display: block; height: 100%; background: var(--gold); border-radius: 3px; }
+.detail-progress small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+/* Bloques de gestión: una tarjeta con filas */
+.detail-blocks { border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--surface-2); overflow: hidden; margin-bottom: 8px; }
+.detail-blocks > .photo-session-panel,
+.detail-blocks > .col-cover-panel,
+.detail-blocks > .speech-panel,
+.detail-blocks > .photo-selection-panel { margin: 0; border: 0; border-radius: 0; background: transparent; padding: 10px 14px; }
+.detail-blocks > * + * { border-top: 1px solid var(--line) !important; }
+.detail-blocks > .photo-selection-panel { padding: 0; }
+.detail-blocks .photo-session-panel span,
+.detail-blocks .col-cover-head span,
+.detail-blocks .speech-panel-head h3,
+.detail-blocks .photo-selection-summary h3 { color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+.detail-blocks .photo-session-panel strong,
+.detail-blocks .col-cover-head strong { margin-top: 3px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.detail-blocks .speech-panel-head { margin-bottom: 8px; align-items: center; }
+.detail-blocks .speech-panel-head .muted { font-size: 11px; }
+.detail-blocks .photo-selection-summary { min-height: 0; padding: 11px 14px; }
+.detail-blocks .photo-selection-summary h3 + small { font-size: 11px; }
+.detail-blocks .secondary-btn,
+.detail-blocks .ghost-btn { padding: 6px 12px; font-size: 12px; border-radius: 8px; }
+.detail-blocks .photo-session-panel { gap: 8px; }
+.detail-blocks .photo-session-panel > div:first-child { margin-right: auto; }
+
+@media (max-width: 760px) {
+  .detail-actions > button { flex: 1 1 calc(50% - 3px); height: auto; min-height: 40px; white-space: normal; }
+  .detail-actions > .secondary-btn { margin-left: 0; }
+}
