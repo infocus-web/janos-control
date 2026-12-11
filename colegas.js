@@ -340,6 +340,7 @@ async function setEventTime(clientId, value) {
 async function onEventTimeInput(input) {
   const clientId = input.dataset.colEventTime;
   const client = clientById(clientId);
+  if (hhmm(input.value) === hhmm(eventTimeOf(clientId))) return; // no cambió
   input.disabled = true;
   try {
     const fixed = await setEventTime(clientId, input.value);
@@ -1812,7 +1813,15 @@ export function initColleagues(dependencies) {
       renderColleagues();
     }
     if (e.target.matches("#colCoverageForm select[name=colleague_id]")) onCoverageColleagueChange(e.target);
-    if (e.target.matches("[data-col-event-time]")) onEventTimeInput(e.target);
+  });
+  // Hora de inicio: se guarda al salir del campo (o con Enter), no en cada
+  // tecla. El "change" del input de hora salta apenas los minutos son válidos
+  // (al tipear 21:3 ya vale 21:03), guardaba eso y avisaba al personal.
+  document.addEventListener("focusout", (e) => {
+    if (e.target.matches?.("[data-col-event-time]")) onEventTimeInput(e.target);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches?.("[data-col-event-time]")) { e.preventDefault(); e.target.blur(); }
   });
   document.addEventListener("input", (e) => {
     const form = e.target.form;
