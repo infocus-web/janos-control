@@ -1,0 +1,344 @@
+// ─────────────────────────────────────────────────────────────────────────
+// Books: reservas de sesiones de fotos.
+//  - Disponibilidad de salones copiada de VANTIS (salon_book_availability).
+//  - Link de reserva por cliente (session_booking_links) → /reserva.html
+//  - Pedidos del cliente (session_requests): se aprueban acá y recién ahí
+//    pasan a la ficha (client.photoSession), así el guardado de la app no
+//    pisa nada.
+//  - Recordatorio 48 h y suspender / reprogramar (una sesión o un día).
+//
+// Igual que colegas.js: lee y escribe DIRECTO en Supabase, sin pasar por
+// syncCloudState(). Lo que toca la ficha del cliente lo hace app.js (deps).
+// Ningún mensaje sale solo: los botones abren WhatsApp con el texto cargado
+// y Pablo lo envía.
+// ─────────────────────────────────────────────────────────────────────────
+import { cloudEnabled, supabase } from "./cloud.js";
+import { REASON_TEXT, SESSION_SALONS, addDays, bookingSettings, indexAvailability, slotStatus } from "./booking-core.js";
+
+let deps = null;
+let status = "idle"; // idle | loading | ready | error
+let loadError = "";
+let availabilityRows = [];
+let availability = new Map();
+let links = new Map(); // clientId → link row
+let requests = [];
+let toNotify = []; // [{clientId, kind:"suspend", reason}]
+let suspendOpen = null; // clientId con el formulario de suspensión abierto
+let dayFilter = { date: "", salon: "" };
+
+const SUSPEND_REASONS = [
+  "surgió un evento en el salón",
+  "por el pronóstico de lluvia",
+  "por un imprevisto del equipo",
+  "por un problema en el salón",
+];
+
+export const DEFAULT_BOOKING_MESSAGES = {
+  link: "¡Hola {nombre}! Para el book de {homenajeado} ya podés elegir día, salón y horario desde este link:\n{link}\n\nAhí también están las normas de reserva. Cualquier duda, escribinos por acá.",
+  reminder: "¡Hola {nombre}! Te recordamos el book de {homenajeado}: {dia} a las {hora} en {lugar}.\n📍 {mapa}\n\nTe pedimos llegar 15 minutos antes. ¡Nos vemos!",
+  suspend: "¡Hola {nombre}! Te escribimos porque tuvimos que suspender el book del {dia} en {lugar}: {motivo}. Perdón por el cambio.\n\nPodés elegir un nuevo turno, sin costo, desde este link:\n{link}",
+};
+
+function esc(v) { return deps.escapeHtml(String(v ?? "")); }
+function todayIso() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+function cfg() { return bookingSettings(deps.getSettings()); }
+function messages() { const m = deps.getSettings()?.booking?.messages || {}; return { ...DEFAULT_BOOKING_MESSAGES, ...Object.fromEntries(Object.entries(m).filter(([, v]) => String(v || "").trim())) }; }
+function clientById(id) { return deps.getClients().find((c) => c.id === id); }
+function fill(t, values) { return Object.entries(values).reduce((s, [k, v]) => s.split(`{${k}}`).join(String(v ?? "")), t); }
+function newToken() { const a = new Uint8Array(24); crypto.getRandomValues(a); return btoa(String.fromCharCode(...a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+function linkUrl(token) { return `${location.origin}/reserva.html#${token}`; }
+async function ownerId() { const { data } = await supabase.auth.getUser(); return data?.user?.id || null; }
+
+// ── API para app.js ─────────────────────────────────────────────────────
+export function getAvailability() { return availability; }
+export function hasAvailabilityData() { return availabilityRows.length > 0; }
+// Sesiones nuestras tomadas (fichas + pedidos pendientes), sin la del cliente indicado.
+export function takenSessions(excludeClientId) {
+  const out = [];
+  deps.getClients().forEach((c) => {
+    const s = c.photoSession;
+    if (c.id === excludeClientId || !s?.date) return;
+    out.push({ date: s.date, time: s.time, salon: s.location, code: c.code });
+  });
+  requests.filter((r) => r.status === "pending" && r.client_id !== excludeClientId).forEach((r) => {
+    out.push({ date: r.session_date, time: r.session_time, salon: r.salon, code: clientById(r.client_id)?.code || "" });
+  });
+  return out;
+}
+export function sessionSlotInfo(dateStr, salon, time, excludeClientId) {
+  return slotStatus(dateStr, salon, time, availability, takenSessions(excludeClientId));
+}
+export { REASON_TEXT };
+export function pendingRequestFor(clientId) { return requests.find((r) => r.client_id === clientId && r.status === "pending") || null; }
+
+export async function loadReservas() {
+  if (!cloudEnabled || !deps?.isSignedIn()) return;
+  status = "loading"; loadError = "";
+  try {
+    const from = addDays(todayIso(), -1);
+    const [av, ln, rq] = await Promise.all([
+      supabase.from("salon_book_availability").select("day,salon,vantis_salon_id,has_event,blocked,bookable,capacity,books,fetched_at").gte("day", from).order("day").limit(5000),
+      supabase.from("session_booking_links").select("id,client_id,token,created_at,revoked_at"),
+      supabase.from("session_requests").select("*").in("status", ["pending", "accepted"]).order("created_at"),
+    ]);
+    if (av.error) throw av.error;
+    availabilityRows = av.data || [];
+    availability = indexAvailability(availabilityRows);
+    // Si las tablas de links/pedidos todavía no existen, la parte de VANTIS igual funciona.
+    links = new Map((ln.error ? [] : ln.data || []).filter((l) => !l.revoked_at).map((l) => [l.client_id, l]));
+    requests = rq.error ? [] : rq.data || [];
+    if (ln.error || rq.error) console.warn("reservas: links/pedidos no disponibles", ln.error || rq.error);
+    await reconcile();
+    status = "ready";
+  } catch (error) {
+    console.error(error); status = "error"; loadError = error.message || String(error);
+  }
+  deps.render();
+}
+
+// Pedidos aceptados (por el cliente con confirmación automática, o aprobados
+// en otro dispositivo) que todavía no están en la ficha → se pasan a la ficha.
+// Aceptados que ya no coinciden con la ficha (se reprogramó o suspendió a
+// mano) → se cierran para liberar el turno.
+async function reconcile() {
+  for (const r of requests.filter((x) => x.status === "accepted")) {
+    const c = clientById(r.client_id);
+    if (!c) continue;
+    const s = c.photoSession;
+    if (!r.applied_at) {
+      deps.applySession(c.id, { date: r.session_date, time: r.session_time, location: r.salon, notes: r.client_note || "" }, "Reservada por el cliente desde el link");
+      r.applied_at = new Date().toISOString();
+      await supabase.from("session_requests").update({ applied_at: r.applied_at }).eq("id", r.id);
+    } else if (!s?.date || s.date !== r.session_date || s.time !== r.session_time || s.location !== r.salon) {
+      r.status = "cancelled";
+      await supabase.from("session_requests").update({ status: "cancelled" }).eq("id", r.id);
+    }
+  }
+  requests = requests.filter((r) => r.status === "pending" || r.status === "accepted");
+}
+
+export function resetReservas() { status = "idle"; availabilityRows = []; availability = new Map(); links = new Map(); requests = []; toNotify = []; suspendOpen = null; }
+
+// ── Links y WhatsApp ────────────────────────────────────────────────────
+async function ensureLink(clientId) {
+  if (links.has(clientId)) return links.get(clientId);
+  const owner = await ownerId();
+  if (!owner) throw new Error("Sin sesión");
+  const row = { owner_id: owner, client_id: clientId, token: newToken() };
+  const { data, error } = await supabase.from("session_booking_links").insert(row).select("id,client_id,token,created_at,revoked_at").single();
+  if (error) {
+    // Ya existía (otro dispositivo): la leemos.
+    const { data: existing } = await supabase.from("session_booking_links").select("id,client_id,token,created_at,revoked_at").eq("client_id", clientId).maybeSingle();
+    if (!existing) throw error;
+    links.set(clientId, existing); return existing;
+  }
+  links.set(clientId, data); return data;
+}
+function messageValues(c, session, extra = {}) {
+  return {
+    nombre: (c.clientName || c.honoree || "").split(" ")[0], homenajeado: c.honoree || "",
+    dia: session?.date ? deps.sessionSpeechDateText(session) : "", hora: session?.time ? deps.sessionSpeechTimeText(session.time) : "",
+    lugar: session?.location ? deps.sessionPlaceName(session.location) : "", mapa: session ? deps.sessionMapsUrl(session) : "",
+    ...extra,
+  };
+}
+function openWhatsapp(c, text) {
+  const phone = deps.whatsappNumber(c.clientPhone);
+  if (!phone) { deps.toast("Este cliente no tiene WhatsApp cargado. Te copié el mensaje."); navigator.clipboard?.writeText(text).catch(() => {}); return false; }
+  deps.openWhatsappApp(`whatsapp://send/?phone=${phone}&text=${encodeURIComponent(text)}`);
+  return true;
+}
+async function sendLink(clientId) {
+  const c = clientById(clientId); if (!c) return;
+  try {
+    const link = await ensureLink(clientId);
+    const text = fill(messages().link, messageValues(c, null, { link: linkUrl(link.token) }));
+    if (openWhatsapp(c, text)) deps.addHistory(clientId, { type: "booking_link_sent", text: "Link de reserva de book enviado por WhatsApp" });
+  } catch (e) { console.error(e); deps.toast("No se pudo crear el link de reserva"); }
+}
+async function copyLink(clientId) {
+  try { const link = await ensureLink(clientId); await navigator.clipboard.writeText(linkUrl(link.token)); deps.toast("Link copiado"); deps.render(); }
+  catch (e) { console.error(e); deps.toast("No se pudo copiar el link"); }
+}
+
+// ── Aprobar / rechazar ──────────────────────────────────────────────────
+async function decide(requestId, accept) {
+  const r = requests.find((x) => x.id === requestId); if (!r) return;
+  const c = clientById(r.client_id);
+  if (accept) {
+    const st = slotStatus(r.session_date, r.salon, r.session_time, availability, takenSessions(r.client_id));
+    if (!st.free && !confirm(`Ojo: ${REASON_TEXT[st.reason] || "ese turno ya no figura libre"}. ¿Aprobar igual?`)) return;
+  }
+  const now = new Date().toISOString();
+  const patch = accept ? { status: "accepted", decided_at: now, applied_at: now } : { status: "rejected", decided_at: now };
+  const { error } = await supabase.from("session_requests").update(patch).eq("id", r.id);
+  if (error) { console.error(error); deps.toast("No se pudo guardar"); return; }
+  Object.assign(r, patch);
+  if (accept && c) {
+    deps.applySession(c.id, { date: r.session_date, time: r.session_time, location: r.salon, notes: r.client_note || "" }, "Pedido del cliente aprobado");
+    const text = deps.speechMessage(c, "sessionConfirmed");
+    openWhatsapp(c, text);
+  } else if (c) {
+    deps.addHistory(c.id, { type: "booking_rejected", text: `Pedido de book rechazado (${r.session_date} ${r.session_time} · ${r.salon})` });
+    deps.toast("Pedido rechazado. Avisale al cliente para que elija otro turno.");
+  }
+  requests = requests.filter((x) => x.status === "pending" || x.status === "accepted");
+  deps.render();
+}
+
+// ── Recordatorio y suspensión ───────────────────────────────────────────
+function upcomingSessions(days) {
+  const today = todayIso(), until = addDays(today, days);
+  return deps.getClients().filter((c) => c.photoSession?.date && c.photoSession.date >= today && c.photoSession.date <= until)
+    .sort((a, b) => (a.photoSession.date + a.photoSession.time).localeCompare(b.photoSession.date + b.photoSession.time));
+}
+function reminded(c) { return (c.history || []).some((h) => h.type === "session_reminder" && h.sessionDate === c.photoSession?.date && h.sessionTime === c.photoSession?.time); }
+function sendReminder(clientId) {
+  const c = clientById(clientId); if (!c?.photoSession) return;
+  const text = fill(messages().reminder, messageValues(c, c.photoSession));
+  if (openWhatsapp(c, text)) deps.addHistory(clientId, { type: "session_reminder", text: "Recordatorio de book enviado por WhatsApp", sessionDate: c.photoSession.date, sessionTime: c.photoSession.time });
+}
+async function suspend(clientId, reason) {
+  const c = clientById(clientId); if (!c?.photoSession) return;
+  const previous = { ...c.photoSession };
+  deps.suspendSession(clientId, reason);
+  const ids = requests.filter((r) => r.client_id === clientId).map((r) => r.id);
+  if (ids.length) { await supabase.from("session_requests").update({ status: "cancelled", decided_at: new Date().toISOString() }).in("id", ids); requests = requests.filter((r) => !ids.includes(r.id)); }
+  toNotify.push({ clientId, reason, session: previous });
+}
+async function notifySuspended(clientId) {
+  const item = toNotify.find((x) => x.clientId === clientId); const c = clientById(clientId); if (!item || !c) return;
+  try {
+    const link = await ensureLink(clientId);
+    const text = fill(messages().suspend, messageValues(c, item.session, { motivo: item.reason, link: linkUrl(link.token) }));
+    if (openWhatsapp(c, text)) { toNotify = toNotify.filter((x) => x.clientId !== clientId); deps.addHistory(clientId, { type: "booking_link_sent", text: "Aviso de suspensión + link para reprogramar enviado" }); }
+  } catch (e) { console.error(e); deps.toast("No se pudo crear el link"); }
+  deps.render();
+}
+
+// ── Vista "Books" ───────────────────────────────────────────────────────
+function lastUpdate() {
+  const t = availabilityRows.reduce((m, r) => (r.fetched_at > m ? r.fetched_at : m), "");
+  return t ? new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short" }).format(new Date(t)) : "";
+}
+function sessionLine(c, s) { return `<strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)}</span><br><span>${esc(deps.dateText(s.date))} · ${esc(s.time)} · ${esc(s.location || s.salon)}</span>`; }
+
+function pendingHtml() {
+  const list = requests.filter((r) => r.status === "pending");
+  if (!list.length) return `<p class="muted">No hay pedidos esperando.</p>`;
+  return list.map((r) => {
+    const c = clientById(r.client_id); if (!c) return "";
+    const st = slotStatus(r.session_date, r.salon, r.session_time, availability, takenSessions(r.client_id));
+    return `<div class="bk-row"><div>${sessionLine(c, { date: r.session_date, time: r.session_time, location: r.salon })}${r.client_note ? `<br><small class="muted">“${esc(r.client_note)}”</small>` : ""}${st.free ? "" : `<br><small class="bk-warn">${esc(REASON_TEXT[st.reason] || "")}</small>`}</div><div class="bk-actions"><button class="primary-btn" data-bk-approve="${r.id}">Aprobar</button><button class="ghost-btn" data-bk-reject="${r.id}">Rechazar</button></div></div>`;
+  }).join("");
+}
+function upcomingHtml() {
+  const list = upcomingSessions(14);
+  if (!list.length) return `<p class="muted">No hay sesiones en los próximos 14 días.</p>`;
+  const soon = addDays(todayIso(), 2);
+  return list.map((c) => {
+    const s = c.photoSession; const due = s.date <= soon;
+    const form = suspendOpen === c.id ? `<div class="bk-suspend"><label class="fl">Motivo<select data-bk-reason="${c.id}">${SUSPEND_REASONS.map((r) => `<option>${esc(r)}</option>`).join("")}</select></label><div class="bk-actions"><button class="danger-btn" data-bk-suspend-ok="${c.id}">Confirmar suspensión</button><button class="ghost-btn" data-bk-suspend-cancel>Cancelar</button></div></div>` : "";
+    return `<div class="bk-row"><div>${sessionLine(c, s)}${due ? `<br><small class="${reminded(c) ? "muted" : "bk-warn"}">${reminded(c) ? "Recordatorio enviado" : "Faltan menos de 48 h: mandá el recordatorio"}</small>` : ""}</div><div class="bk-actions">${due ? `<button class="${reminded(c) ? "ghost-btn" : "primary-btn"}" data-bk-remind="${c.id}">${reminded(c) ? "Recordar de nuevo" : "Recordar"}</button>` : ""}<button class="ghost-btn" data-bk-suspend="${c.id}">Suspender</button></div>${form}</div>`;
+  }).join("");
+}
+function dayHtml() {
+  const matches = dayFilter.date ? deps.getClients().filter((c) => c.photoSession?.date === dayFilter.date && (!dayFilter.salon || c.photoSession.location === dayFilter.salon)) : [];
+  return `<p class="muted">Para cuando se cae un salón o llueve: suspende todas las sesiones de ese día (y salón) y te deja los avisos listos.</p>
+  <div class="bk-dayform"><label class="fl">Día<input type="date" id="bkDayDate" value="${esc(dayFilter.date)}"></label><label class="fl">Salón<select id="bkDaySalon"><option value="">Todos</option>${SESSION_SALONS.map((s) => `<option ${dayFilter.salon === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label><label class="fl">Motivo<select id="bkDayReason">${SUSPEND_REASONS.map((r) => `<option>${esc(r)}</option>`).join("")}</select></label></div>
+  ${dayFilter.date ? (matches.length ? `<p>${matches.length} sesión${matches.length === 1 ? "" : "es"}: ${matches.map((c) => esc(c.honoree)).join(", ")}</p><button class="danger-btn" id="bkDaySuspend">Suspender ${matches.length === 1 ? "esta sesión" : `estas ${matches.length} sesiones`}</button>` : `<p class="muted">No hay sesiones ese día${dayFilter.salon ? " en ese salón" : ""}.</p>`) : ""}`;
+}
+function notifyHtml() {
+  if (!toNotify.length) return "";
+  return `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Avisar a estos clientes</h2><span class="muted">Suspendidas · el mensaje lleva el link para elegir otro turno</span></div>${toNotify.map((x) => { const c = clientById(x.clientId); return c ? `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong><br><span class="muted">${esc(x.reason)}</span></div><div class="bk-actions"><button class="primary-btn" data-bk-notify="${c.id}">Avisar por WhatsApp</button></div></div>` : ""; }).join("")}</div>`;
+}
+function waitingRebookHtml() {
+  const list = deps.getClients().filter((c) => !c.photoSession?.date && !pendingRequestFor(c.id) && (() => { const h = [...(c.history || [])].reverse().find((x) => x.type === "photo_session" || x.type === "photo_session_suspended"); return h?.type === "photo_session_suspended"; })() && c.eventDate >= todayIso());
+  if (!list.length) return `<p class="muted">Nadie esperando nuevo turno.</p>`;
+  return list.map((c) => `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)} · evento ${esc(deps.dateText(c.eventDate))}</span></div><div class="bk-actions"><button class="ghost-btn" data-bk-send-link="${c.id}">Reenviar link</button></div></div>`).join("");
+}
+function settingsHtml() {
+  const b = cfg(), m = messages();
+  return `<details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Normas y mensajes de reserva</h2><span class="collapse-icon">▶</span></summary><div class="panel-body stack">
+    <label class="bk-check"><input type="checkbox" id="bkAuto" ${b.autoConfirm ? "checked" : ""}> Confirmar solo (sin que yo apruebe) cuando el cliente elige un turno libre</label>
+    <label class="fl">Días mínimos de anticipación para reservar<input type="number" id="bkNotice" min="0" max="30" value="${b.minNoticeDays}"></label>
+    <label class="fl">Normas que ve el cliente antes de elegir<textarea id="bkRules" rows="8">${esc(b.rules)}</textarea></label>
+    <label class="fl">Mensaje con el link<textarea id="bkMsgLink" rows="5">${esc(m.link)}</textarea></label>
+    <label class="fl">Recordatorio 48 h<textarea id="bkMsgReminder" rows="5">${esc(m.reminder)}</textarea></label>
+    <label class="fl">Aviso de suspensión<textarea id="bkMsgSuspend" rows="5">${esc(m.suspend)}</textarea></label>
+    <p class="template-help">Variables: <code>{nombre}</code> <code>{homenajeado}</code> <code>{link}</code> <code>{dia}</code> <code>{hora}</code> <code>{lugar}</code> <code>{mapa}</code> <code>{motivo}</code></p>
+    <div class="modal-actions"><button class="primary-btn" id="bkSaveSettings">Guardar</button></div></div></details>`;
+}
+
+export function renderReservas() {
+  const view = document.getElementById("booksView");
+  if (!view || !deps) return;
+  if (status === "error") { view.innerHTML = `<div class="panel"><p class="muted">No se pudieron cargar las reservas: ${esc(loadError)}</p><button class="secondary-btn" data-bk-reload>Reintentar</button></div>`; return; }
+  const pend = requests.filter((r) => r.status === "pending").length;
+  view.innerHTML = `${notifyHtml()}
+  <div class="panel bk-panel"><div class="panel-head"><h2>Pedidos para aprobar ${pend ? `<b class="bk-count">${pend}</b>` : ""}</h2><span class="muted">${cfg().autoConfirm ? "Confirmación automática activada" : "Los clientes eligen; vos aprobás"}</span></div>${pendingHtml()}</div>
+  <div class="panel bk-panel"><div class="panel-head"><h2>Próximas sesiones</h2><span class="muted">14 días · recordatorio 48 h</span></div>${upcomingHtml()}</div>
+  <div class="panel bk-panel"><div class="panel-head"><h2>Esperando nuevo turno</h2><span class="muted">Sesiones suspendidas</span></div>${waitingRebookHtml()}</div>
+  <details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Suspender un día completo</h2><span class="collapse-icon">▶</span></summary><div class="panel-body">${dayHtml()}</div></details>
+  ${settingsHtml()}
+  <p class="muted bk-foot">Disponibilidad de salones (VANTIS): ${availabilityRows.length ? `actualizada ${esc(lastUpdate())}` : "todavía sin datos"}.</p>`;
+}
+
+// Panel en la ficha del cliente.
+export function reservasPanelHtml(c) {
+  if (!deps || c.isExternal || !deps.canScheduleSession(c)) return "";
+  const pend = pendingRequestFor(c.id);
+  const link = links.get(c.id);
+  return `<div class="speech-panel bk-client"><div class="speech-panel-head"><h3>Reserva del book</h3><span class="muted">${pend ? `Pidió ${esc(deps.dateText(pend.session_date))} · ${esc(pend.session_time)} · ${esc(pend.salon)} — falta aprobar` : link ? "Link creado" : "El cliente elige día, salón y horario desde un link"}</span></div><div class="speech-buttons"><button class="secondary-btn" type="button" data-bk-send-link="${c.id}">Enviar link por WhatsApp</button><button class="ghost-btn" type="button" data-bk-copy-link="${c.id}">Copiar link</button>${pend ? `<button class="primary-btn" type="button" data-bk-approve="${pend.id}">Aprobar pedido</button>` : ""}${c.photoSession?.date ? `<button class="ghost-btn" type="button" data-bk-suspend-detail="${c.id}">Suspender sesión</button>` : ""}</div></div>`;
+}
+
+function saveSettings() {
+  const booking = {
+    ...(deps.getSettings()?.booking || {}),
+    autoConfirm: document.getElementById("bkAuto").checked,
+    minNoticeDays: Number(document.getElementById("bkNotice").value || 0),
+    rules: document.getElementById("bkRules").value.trim(),
+    messages: { link: document.getElementById("bkMsgLink").value.trim(), reminder: document.getElementById("bkMsgReminder").value.trim(), suspend: document.getElementById("bkMsgSuspend").value.trim() },
+  };
+  deps.saveBookingSettings(booking);
+  deps.toast("Normas y mensajes guardados");
+}
+
+export function initReservas(dependencies) {
+  deps = dependencies;
+  document.addEventListener("click", async (e) => {
+    const t = e.target.closest("button"); if (!t) return;
+    const d = t.dataset;
+    if (d.bkSendLink) { await sendLink(d.bkSendLink); return; }
+    if (d.bkCopyLink) { await copyLink(d.bkCopyLink); return; }
+    if (d.bkApprove) { await decide(d.bkApprove, true); return; }
+    if (d.bkReject) { if (confirm("¿Rechazar este pedido?")) await decide(d.bkReject, false); return; }
+    if (d.bkRemind) { sendReminder(d.bkRemind); return; }
+    if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }
+    if (t.hasAttribute("data-bk-suspend-cancel")) { suspendOpen = null; deps.render(); return; }
+    if (d.bkSuspendOk) {
+      const reason = document.querySelector(`[data-bk-reason="${CSS.escape(d.bkSuspendOk)}"]`)?.value || SUSPEND_REASONS[0];
+      suspendOpen = null; await suspend(d.bkSuspendOk, reason); deps.render(); return;
+    }
+    if (d.bkSuspendDetail) {
+      const reason = prompt(`Motivo de la suspensión (va en el mensaje al cliente):\n${SUSPEND_REASONS.map((r, i) => `${i + 1}. ${r}`).join("\n")}\n\nEscribí el número o el motivo:`, "1");
+      if (reason === null) return;
+      const r = SUSPEND_REASONS[Number(reason) - 1] || reason.trim() || SUSPEND_REASONS[0];
+      await suspend(d.bkSuspendDetail, r); deps.closeDetail(); deps.setView("books"); return;
+    }
+    if (d.bkNotify) { await notifySuspended(d.bkNotify); return; }
+    if (t.id === "bkDaySuspend") {
+      const reason = document.getElementById("bkDayReason").value;
+      const list = deps.getClients().filter((c) => c.photoSession?.date === dayFilter.date && (!dayFilter.salon || c.photoSession.location === dayFilter.salon));
+      if (!list.length || !confirm(`¿Suspender ${list.length} sesión(es) del ${deps.dateText(dayFilter.date)}? Después te quedan los avisos para mandar.`)) return;
+      for (const c of list) await suspend(c.id, reason);
+      dayFilter = { date: "", salon: "" }; deps.render(); return;
+    }
+    if (t.id === "bkSaveSettings") { saveSettings(); return; }
+    if (t.hasAttribute("data-bk-reload")) { loadReservas(); return; }
+  });
+  document.addEventListener("change", (e) => {
+    if (e.target.id === "bkDayDate") { dayFilter.date = e.target.value; renderReservas(); }
+    if (e.target.id === "bkDaySalon") { dayFilter.salon = e.target.value; renderReservas(); }
+  });
+}

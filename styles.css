@@ -959,3 +959,24 @@ button.col-chip:hover { filter: brightness(1.15); }
   .detail-actions > button { flex: 1 1 calc(50% - 3px); height: auto; min-height: 40px; white-space: normal; }
   .detail-actions > .secondary-btn { margin-left: 0; }
 }
+
+/* ── BOOKS (reservas de sesiones) ── */
+#booksView > * + * { margin-top: 16px; }
+.bk-panel .bk-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.bk-panel .bk-row:last-child { border-bottom: 0; }
+.bk-panel > p.muted { padding: 14px 18px; margin: 0; }
+.bk-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.bk-suspend { flex-basis: 100%; display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.bk-suspend .fl { margin: 0; }
+.bk-warn { color: var(--gold-2); }
+.bk-count { display: inline-block; min-width: 22px; padding: 1px 7px; margin-left: 6px; border-radius: 20px; background: var(--gold); color: #1a1000; font-size: 12px; text-align: center; }
+.bk-alert { border-color: var(--gold); }
+.bk-dayform { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
+.bk-dayform .fl { margin: 0; min-width: 150px; }
+.bk-check { display: flex; gap: 10px; align-items: center; font-size: 13.5px; cursor: pointer; }
+.bk-check input { width: 18px; height: 18px; display: inline-block; margin: 0; padding: 0; flex: none; accent-color: var(--gold); }
+.bk-panel .fl input, .bk-panel .fl select, .bk-panel .fl textarea { text-transform: none; letter-spacing: normal; font-weight: 400; font-size: 13.5px; }
+.bk-panel .fl textarea { resize: vertical; line-height: 1.5; }
+.bk-foot { font-size: 12px; padding: 0 4px; }
+.bk-client { margin-top: 8px; }
+@media (max-width: 760px) { .bk-panel .bk-row { padding: 12px 14px; } .bk-actions { width: 100%; } }
