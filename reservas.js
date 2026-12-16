@@ -181,22 +181,26 @@ async function copyLink(clientId) {
 }
 
 // ── Aprobar / rechazar ──────────────────────────────────────────────────
-async function decide(requestId, accept) {
-  const r = requests.find((x) => x.id === requestId); if (!r) return;
+// calWin: pestaña abierta en el mismo click (si se abre después de esperar a la
+// base, el navegador la bloquea). Ahí se carga el evento de Google Calendar.
+async function decide(requestId, accept, calWin = null) {
+  const r = requests.find((x) => x.id === requestId); if (!r) { calWin?.close(); return; }
   const c = clientById(r.client_id);
   if (accept) {
     const st = slotStatus(r.session_date, r.salon, r.session_time, availability, takenSessions(r.client_id));
-    if (!st.free && !confirm(`Ojo: ${REASON_TEXT[st.reason] || "ese turno ya no figura libre"}. ¿Aprobar igual?`)) return;
+    if (!st.free && !confirm(`Ojo: ${REASON_TEXT[st.reason] || "ese turno ya no figura libre"}. ¿Aprobar igual?`)) { calWin?.close(); return; }
   }
   const now = new Date().toISOString();
   const patch = accept ? { status: "accepted", decided_at: now, applied_at: now } : { status: "rejected", decided_at: now };
   const { error } = await supabase.from("session_requests").update(patch).eq("id", r.id);
-  if (error) { console.error(error); deps.toast("No se pudo guardar"); return; }
+  if (error) { console.error(error); calWin?.close(); deps.toast("No se pudo guardar"); return; }
   Object.assign(r, patch);
   if (accept && c) {
     deps.applySession(c.id, { date: r.session_date, time: r.session_time, location: r.salon, notes: r.client_note || "" }, "Pedido del cliente aprobado");
     const text = deps.speechMessage(c, "sessionConfirmed");
     openWhatsapp(c, text);
+    const url = deps.calendarUrl(c.id);
+    if (calWin && url) { calWin.location.href = url; markCalendar(c); } else calWin?.close();
   } else if (c) {
     deps.addHistory(c.id, { type: "booking_rejected", text: `Pedido de book rechazado (${r.session_date} ${r.session_time} · ${r.salon})` });
     deps.toast("Pedido rechazado. Avisale al cliente para que elija otro turno.");
@@ -210,6 +214,12 @@ function upcomingSessions(days) {
   const today = todayIso(), until = addDays(today, days);
   return deps.getClients().filter((c) => c.photoSession?.date && c.photoSession.date >= today && c.photoSession.date <= until)
     .sort((a, b) => (a.photoSession.date + a.photoSession.time).localeCompare(b.photoSession.date + b.photoSession.time));
+}
+function inCalendar(c) { return (c.history || []).some((h) => h.type === "gcal_opened" && h.sessionDate === c.photoSession?.date && h.sessionTime === c.photoSession?.time && h.location === c.photoSession?.location); }
+function markCalendar(c) { if (c?.photoSession) deps.addHistory(c.id, { type: "gcal_opened", text: "Evento de Google Calendar abierto para guardar", sessionDate: c.photoSession.date, sessionTime: c.photoSession.time, location: c.photoSession.location }); }
+function calendarButton(c) {
+  const url = deps.calendarUrl(c.id); if (!url) return "";
+  return `<a class="${inCalendar(c) ? "ghost-btn" : "secondary-btn"} bk-link" href="${esc(url)}" target="_blank" rel="noopener" data-bk-cal="${c.id}">${inCalendar(c) ? "Calendar ✓" : "Agregar a Calendar"}</a>`;
 }
 function reminded(c) { return (c.history || []).some((h) => h.type === "session_reminder" && h.sessionDate === c.photoSession?.date && h.sessionTime === c.photoSession?.time); }
 function sendReminder(clientId) {
@@ -258,7 +268,7 @@ function upcomingHtml() {
   return list.map((c) => {
     const s = c.photoSession; const due = s.date <= soon;
     const form = suspendOpen === c.id ? `<div class="bk-suspend"><label class="fl">Motivo<select data-bk-reason="${c.id}">${SUSPEND_REASONS.map((r) => `<option>${esc(r)}</option>`).join("")}</select></label><div class="bk-actions"><button class="danger-btn" data-bk-suspend-ok="${c.id}">Confirmar suspensión</button><button class="ghost-btn" data-bk-suspend-cancel>Cancelar</button></div></div>` : "";
-    return `<div class="bk-row"><div>${sessionLine(c, s)}${due ? `<br><small class="${reminded(c) ? "muted" : "bk-warn"}">${reminded(c) ? "Recordatorio enviado" : "Faltan menos de 48 h: mandá el recordatorio"}</small>` : ""}</div><div class="bk-actions">${due ? `<button class="${reminded(c) ? "ghost-btn" : "primary-btn"}" data-bk-remind="${c.id}">${reminded(c) ? "Recordar de nuevo" : "Recordar"}</button>` : ""}<button class="ghost-btn" data-bk-suspend="${c.id}">Suspender</button></div>${form}</div>`;
+    return `<div class="bk-row"><div>${sessionLine(c, s)}${due ? `<br><small class="${reminded(c) ? "muted" : "bk-warn"}">${reminded(c) ? "Recordatorio enviado" : "Faltan menos de 48 h: mandá el recordatorio"}</small>` : ""}</div><div class="bk-actions">${due ? `<button class="${reminded(c) ? "ghost-btn" : "primary-btn"}" data-bk-remind="${c.id}">${reminded(c) ? "Recordar de nuevo" : "Recordar"}</button>` : ""}${calendarButton(c)}<button class="ghost-btn" data-bk-suspend="${c.id}">Suspender</button></div>${form}</div>`;
   }).join("");
 }
 function dayHtml() {
@@ -356,11 +366,13 @@ function saveSettings() {
 export function initReservas(dependencies) {
   deps = dependencies;
   document.addEventListener("click", async (e) => {
+    const cal = e.target.closest("a[data-bk-cal]");
+    if (cal) { const c = clientById(cal.dataset.bkCal); setTimeout(() => markCalendar(c), 0); return; }
     const t = e.target.closest("button"); if (!t) return;
     const d = t.dataset;
     if (d.bkSendLink) { await sendLink(d.bkSendLink); return; }
     if (d.bkCopyLink) { await copyLink(d.bkCopyLink); return; }
-    if (d.bkApprove) { await decide(d.bkApprove, true); return; }
+    if (d.bkApprove) { let w = null; try { w = window.open("about:blank", "_blank"); } catch {} await decide(d.bkApprove, true, w); return; }
     if (d.bkReject) { if (confirm("¿Rechazar este pedido?")) await decide(d.bkReject, false); return; }
     if (d.bkRemind) { sendReminder(d.bkRemind); return; }
     if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }

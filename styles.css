@@ -979,6 +979,7 @@ button.col-chip:hover { filter: brightness(1.15); }
 .bk-panel .fl textarea { resize: vertical; line-height: 1.5; }
 .bk-foot { font-size: 12px; padding: 0 4px; }
 .bk-client { margin-top: 8px; }
+.bk-link { display: inline-flex; align-items: center; text-decoration: none; }
 .bk-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .bk-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border-radius: 20px; background: var(--surface-2); border: 1px solid var(--line-2); font-size: 13px; text-transform: capitalize; }
 .bk-chip-x { border: 0; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; width: 28px; height: 28px; border-radius: 50%; cursor: pointer; }

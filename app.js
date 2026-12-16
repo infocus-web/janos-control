@@ -2357,6 +2357,7 @@ initReservas({
   escapeHtml,dateText,toast,whatsappNumber,openWhatsappApp,canScheduleSession,
   sessionSpeechDateText,sessionSpeechTimeText,sessionPlaceName,sessionMapsUrl,speechMessage,
   sendToGroup:sendGroupText,
+  calendarUrl:(clientId)=>{const c=state.clients.find(x=>x.id===clientId);return c?.photoSession?.date?googleCalendarUrl(c,c.photoSession):"";},
   applySession:applyBookedSession,suspendSession:suspendBookedSession,addHistory:addClientHistory,saveBookingSettings,
   closeDetail:()=>{const d=document.getElementById("detailDialog");if(d.open)d.close();},
   setView,
