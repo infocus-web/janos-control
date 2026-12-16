@@ -77,7 +77,7 @@ async function context(admin, link, client) {
     .select("day,salon,has_event,blocked,bookable,capacity,books,fetched_at")
     .eq("owner_id", link.owner_id).gte("day", from).lte("day", to).order("day");
   if (error) throw error;
-  const availability = indexAvailability(rows);
+  const availability = indexAvailability(rows, cfg.blockedDays);
   const own = await ownSessions(admin, link.owner_id, client.id, from);
   return { cfg, today, from, to, availability, own, rows: rows || [] };
 }
