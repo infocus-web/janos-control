@@ -15,6 +15,15 @@
 import { cloudEnabled, supabase } from "./cloud.js";
 import { REASON_TEXT, SESSION_SALONS, addDays, bookingSettings, indexAvailability, slotStatus } from "./booking-core.js";
 
+// Una sesión en "Otro lugar" (no es un salón de Jano's) no es un book: suele
+// ser el turno del Civil. Los mensajes la nombran según lo que es.
+function isSalonSession(s) { return SESSION_SALONS.includes(s?.location); }
+function sessionKind(c, s) {
+  if (isSalonSession(s)) return "el book";
+  const flex = c.flexServices || [];
+  return flex.includes("civilPhoto") || flex.includes("civilVideo") || flex.includes("civil") ? "el civil" : "la sesión de fotos";
+}
+
 let deps = null;
 let status = "idle"; // idle | loading | ready | error
 let loadError = "";
@@ -35,8 +44,8 @@ const SUSPEND_REASONS = [
 
 export const DEFAULT_BOOKING_MESSAGES = {
   link: "¡Hola {nombre}! Para el book de {homenajeado} ya podés elegir día, salón y horario desde este link:\n{link}\n\nAhí también están las normas de reserva. Cualquier duda, escribinos por acá.",
-  reminder: "¡Hola {nombre}! Te recordamos el book de {homenajeado}: {dia} a las {hora} en {lugar}.\n📍 {mapa}\n\nTe pedimos llegar 15 minutos antes. ¡Nos vemos!",
-  suspend: "¡Hola {nombre}! Te escribimos porque tuvimos que suspender el book del {dia} en {lugar}: {motivo}. Perdón por el cambio.\n\nPodés elegir un nuevo turno, sin costo, desde este link:\n{link}",
+  reminder: "¡Hola {nombre}! Te recordamos {sesion} de {homenajeado}: {dia} a las {hora} en {lugar}.\n📍 {mapa}\n\nTe pedimos llegar 15 minutos antes. ¡Nos vemos!",
+  suspend: "¡Hola {nombre}! Te escribimos porque tuvimos que suspender {sesion} del {dia} en {lugar}: {motivo}. Perdón por el cambio.\n\nPodés elegir un nuevo turno, sin costo, desde este link:\n{link}",
 };
 
 function esc(v) { return deps.escapeHtml(String(v ?? "")); }
@@ -138,7 +147,8 @@ function messageValues(c, session, extra = {}) {
   return {
     nombre: (c.clientName || c.honoree || "").split(" ")[0], homenajeado: c.honoree || "",
     dia: session?.date ? deps.sessionSpeechDateText(session) : "", hora: session?.time ? deps.sessionSpeechTimeText(session.time) : "",
-    lugar: session?.location ? deps.sessionPlaceName(session.location) : "", mapa: session ? deps.sessionMapsUrl(session) : "",
+    lugar: session?.location ? (isSalonSession(session) ? deps.sessionPlaceName(session.location) : session.location) : "", mapa: session ? deps.sessionMapsUrl(session) : "",
+    sesion: session ? sessionKind(c, session) : "el book",
     ...extra,
   };
 }
@@ -221,7 +231,7 @@ function lastUpdate() {
   const t = availabilityRows.reduce((m, r) => (r.fetched_at > m ? r.fetched_at : m), "");
   return t ? new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short" }).format(new Date(t)) : "";
 }
-function sessionLine(c, s) { return `<strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)}</span><br><span>${esc(deps.dateText(s.date))} · ${esc(s.time)} · ${esc(s.location || s.salon)}</span>`; }
+function sessionLine(c, s) { const kind = s.location && !isSalonSession(s) ? ` <span class="bk-tag">${esc(sessionKind(c, s).replace(/^(el|la) /, ""))}</span>` : ""; return `<strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)}</span>${kind}<br><span>${esc(deps.dateText(s.date))} · ${esc(s.time)} · ${esc(s.location || s.salon)}</span>`; }
 
 function pendingHtml() {
   const list = requests.filter((r) => r.status === "pending");
@@ -266,7 +276,7 @@ function settingsHtml() {
     <label class="fl">Mensaje con el link<textarea id="bkMsgLink" rows="5">${esc(m.link)}</textarea></label>
     <label class="fl">Recordatorio 48 h<textarea id="bkMsgReminder" rows="5">${esc(m.reminder)}</textarea></label>
     <label class="fl">Aviso de suspensión<textarea id="bkMsgSuspend" rows="5">${esc(m.suspend)}</textarea></label>
-    <p class="template-help">Variables: <code>{nombre}</code> <code>{homenajeado}</code> <code>{link}</code> <code>{dia}</code> <code>{hora}</code> <code>{lugar}</code> <code>{mapa}</code> <code>{motivo}</code></p>
+    <p class="template-help">Variables: <code>{nombre}</code> <code>{homenajeado}</code> <code>{link}</code> <code>{dia}</code> <code>{hora}</code> <code>{lugar}</code> <code>{mapa}</code> <code>{motivo}</code> <code>{sesion}</code> (el book / el civil / la sesión de fotos)</p>
     <div class="modal-actions"><button class="primary-btn" id="bkSaveSettings">Guardar</button></div></div></details>`;
 }
 

@@ -979,4 +979,5 @@ button.col-chip:hover { filter: brightness(1.15); }
 .bk-panel .fl textarea { resize: vertical; line-height: 1.5; }
 .bk-foot { font-size: 12px; padding: 0 4px; }
 .bk-client { margin-top: 8px; }
+.bk-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 20px; border: 1px solid var(--gold-border, rgba(201,168,76,.32)); color: var(--gold-2); font-size: 11px; text-transform: capitalize; }
 @media (max-width: 760px) { .bk-panel .bk-row { padding: 12px 14px; } .bk-actions { width: 100%; } }

@@ -12,9 +12,9 @@ export const SESSION_SALONS = ["Pilar Hotel","Del Viso","Acceso Oeste","Hurlingh
 export const SESSION_SLOTS = ["13:00","15:00","17:00"];
 // En VANTIS una sesión normal ocupa el salón 3 horas.
 export const SESSION_MINUTES = 180;
-// Lunes a viernes (VANTIS toma books de lunes a viernes de 12 a 20; los
-// viernes con evento ya vienen marcados como "HAY EVENTO").
-export const SESSION_WEEKDAYS = [1, 2, 3, 4, 5];
+// Norma de Pablo: books de lunes a jueves, excepto feriados (aunque VANTIS
+// tome books también los viernes).
+export const SESSION_WEEKDAYS = [1, 2, 3, 4];
 
 // Feriados nacionales en días de semana. Fuente: argentina.gob.ar y
 // cronista.com/feriados (2027). Los trasladables de 2027 (17/6, 17/8, 12/10,
@@ -87,7 +87,7 @@ export function freeOptionsForDay(dateStr, availability, ownSessions, salons = S
 
 export const REASON_TEXT = {
   holiday: "Feriado",
-  weekday: "Solo lunes a viernes",
+  weekday: "Solo lunes a jueves",
   event: "Hay evento en el salón",
   blocked: "El salón no toma books ese día",
   nodata: "Sin datos de VANTIS",
@@ -103,7 +103,7 @@ export function addDays(dateStr, n) {
 export function todayArgentina() { return new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); }
 
 // Reglas que el cliente ve antes de elegir (editables en Configuración).
-export const DEFAULT_BOOKING_RULES = `• El book se hace en un salón de Jano's, de lunes a viernes, en el horario que elijas acá.
+export const DEFAULT_BOOKING_RULES = `• El book se hace en un salón de Jano's, de lunes a jueves (excepto feriados), en el horario que elijas acá.
 • Tu turno queda reservado cuando te lo confirmamos por WhatsApp.
 • Si surge un evento en el salón, mal clima u otro imprevisto, puede que tengamos que reprogramar. Te avisamos lo antes posible y elegís un nuevo turno desde este mismo link, sin costo.
 • Si necesitás cambiar el día, avisanos con al menos 48 horas de anticipación.
