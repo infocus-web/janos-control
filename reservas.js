@@ -103,7 +103,7 @@ export async function loadReservas() {
     ]);
     if (av.error) throw av.error;
     availabilityRows = av.data || [];
-    availability = indexAvailability(availabilityRows);
+    availability = indexAvailability(availabilityRows, cfg().blockedDays);
     // Si las tablas de links/pedidos todavía no existen, la parte de VANTIS igual funciona.
     links = new Map((ln.error ? [] : ln.data || []).filter((l) => !l.revoked_at).map((l) => [l.client_id, l]));
     requests = rq.error ? [] : rq.data || [];
@@ -276,6 +276,35 @@ function waitingRebookHtml() {
   if (!list.length) return `<p class="muted">Nadie esperando nuevo turno.</p>`;
   return list.map((c) => `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)} · evento ${esc(deps.dateText(c.eventDate))}</span></div><div class="bk-actions"><button class="ghost-btn" data-bk-send-link="${c.id}">Reenviar link</button></div></div>`).join("");
 }
+// ── Días bloqueados a mano (vacaciones, otro trabajo, etc.) ─────────────
+let blockForm = { from: "", to: "" };
+function blockedHtml() {
+  const today = todayIso();
+  const list = cfg().blockedDays.filter((d) => d >= today).sort();
+  const fmt = (d) => new Intl.DateTimeFormat("es-AR", { weekday: "short", day: "numeric", month: "short" }).format(new Date(`${d}T12:00:00`));
+  return `<p class="muted">Los días bloqueados no se ofrecen en el link del cliente ni en tu agendador (en ningún salón). Para un solo día, dejá "Hasta" vacío.</p>
+  <div class="bk-dayform"><label class="fl">Desde<input type="date" id="bkBlockFrom" min="${today}" value="${esc(blockForm.from)}"></label><label class="fl">Hasta<input type="date" id="bkBlockTo" min="${today}" value="${esc(blockForm.to)}"></label><div class="bk-actions" style="align-self:flex-end"><button class="primary-btn" id="bkBlockAdd">Bloquear</button></div></div>
+  ${list.length ? `<div class="bk-chips">${list.map((d) => `<span class="bk-chip">${esc(fmt(d))}<button type="button" class="bk-chip-x" data-bk-unblock="${d}" aria-label="Desbloquear ${esc(fmt(d))}">×</button></span>`).join("")}</div>` : `<p class="muted">No tenés días bloqueados.</p>`}`;
+}
+function saveBlocked(days) {
+  const booking = { ...(deps.getSettings()?.booking || {}), blockedDays: [...new Set(days)].sort() };
+  deps.saveBookingSettings(booking);
+  availability = indexAvailability(availabilityRows, booking.blockedDays);
+  deps.render();
+}
+function addBlocked() {
+  const from = document.getElementById("bkBlockFrom").value, to = document.getElementById("bkBlockTo").value || from;
+  if (!from) { deps.toast("Elegí el día a bloquear"); return; }
+  if (to < from) { deps.toast("\"Hasta\" tiene que ser después de \"Desde\""); return; }
+  const days = [];
+  for (let d = from; d <= to && days.length < 366; d = addDays(d, 1)) days.push(d);
+  const taken = deps.getClients().filter((c) => c.photoSession?.date && days.includes(c.photoSession.date));
+  if (taken.length && !confirm(`Ojo: ya hay sesión agendada en esos días (${taken.map((c) => c.honoree).join(", ")}). Bloquear no la suspende. ¿Bloquear igual?`)) return;
+  blockForm = { from: "", to: "" };
+  saveBlocked([...cfg().blockedDays, ...days]);
+  deps.toast(days.length === 1 ? "Día bloqueado" : `${days.length} días bloqueados`);
+}
+
 function settingsHtml() {
   const b = cfg(), m = messages();
   return `<details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Normas y mensajes de reserva</h2><span class="collapse-icon">▶</span></summary><div class="panel-body stack">
@@ -298,6 +327,7 @@ export function renderReservas() {
   <div class="panel bk-panel"><div class="panel-head"><h2>Pedidos para aprobar ${pend ? `<b class="bk-count">${pend}</b>` : ""}</h2><span class="muted">${cfg().autoConfirm ? "Confirmación automática activada" : "Los clientes eligen; vos aprobás"}</span></div>${pendingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Próximas sesiones</h2><span class="muted">14 días · recordatorio 48 h</span></div>${upcomingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Esperando nuevo turno</h2><span class="muted">Sesiones suspendidas</span></div>${waitingRebookHtml()}</div>
+  <details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Bloquear fechas</h2><span class="collapse-icon">▶</span></summary><div class="panel-body">${blockedHtml()}</div></details>
   <details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Suspender un día completo</h2><span class="collapse-icon">▶</span></summary><div class="panel-body">${dayHtml()}</div></details>
   ${settingsHtml()}
   <p class="muted bk-foot">Disponibilidad de salones (VANTIS): ${availabilityRows.length ? `actualizada ${esc(lastUpdate())}` : "todavía sin datos"}.</p>`;
@@ -354,10 +384,14 @@ export function initReservas(dependencies) {
       dayFilter = { date: "", salon: "" }; deps.render(); return;
     }
     if (t.id === "bkSaveSettings") { saveSettings(); return; }
+    if (t.id === "bkBlockAdd") { addBlocked(); return; }
+    if (d.bkUnblock) { saveBlocked(cfg().blockedDays.filter((x) => x !== d.bkUnblock)); deps.toast("Día desbloqueado"); return; }
     if (t.hasAttribute("data-bk-reload")) { loadReservas(); return; }
   });
   document.addEventListener("change", (e) => {
     if (e.target.id === "bkDayDate") { dayFilter.date = e.target.value; renderReservas(); }
     if (e.target.id === "bkDaySalon") { dayFilter.salon = e.target.value; renderReservas(); }
+    if (e.target.id === "bkBlockFrom") blockForm.from = e.target.value;
+    if (e.target.id === "bkBlockTo") blockForm.to = e.target.value;
   });
 }

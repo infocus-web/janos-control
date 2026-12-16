@@ -35,9 +35,11 @@ export function isSessionWeekday(dateStr) { return SESSION_WEEKDAYS.includes(wee
 export function isHoliday(dateStr) { return SESSION_HOLIDAYS.has(dateStr); }
 
 // Agrupa las filas de salon_book_availability por "fecha|salón".
-export function indexAvailability(rows) {
+// blockedDays: días que Pablo bloqueó a mano (no se ofrecen en ningún salón).
+export function indexAvailability(rows, blockedDays = []) {
   const map = new Map();
   (rows || []).forEach((r) => map.set(`${r.day}|${r.salon}`, r));
+  map.blockedDays = new Set(blockedDays || []);
   return map;
 }
 
@@ -46,6 +48,7 @@ export function indexAvailability(rows) {
 export function salonDayStatus(dateStr, salon, availability) {
   if (isHoliday(dateStr)) return { ok: false, reason: "holiday" };
   if (!isSessionWeekday(dateStr)) return { ok: false, reason: "weekday" };
+  if (availability.blockedDays?.has(dateStr)) return { ok: false, reason: "ownBlocked" };
   const row = availability.get(`${dateStr}|${salon}`);
   if (!row) return { ok: false, reason: "nodata" };
   if (row.has_event) return { ok: false, reason: "event" };
@@ -87,6 +90,7 @@ export function freeOptionsForDay(dateStr, availability, ownSessions, salons = S
 
 export const REASON_TEXT = {
   holiday: "Feriado",
+  ownBlocked: "Día bloqueado por vos",
   weekday: "Solo lunes a jueves",
   event: "Hay evento en el salón",
   blocked: "El salón no toma books ese día",
@@ -118,5 +122,6 @@ export function bookingSettings(settings) {
     minNoticeDays: Number.isFinite(Number(b.minNoticeDays)) ? Math.max(0, Math.min(30, Number(b.minNoticeDays))) : DEFAULT_BOOKING_SETTINGS.minNoticeDays,
     maxDaysAhead: Number.isFinite(Number(b.maxDaysAhead)) ? Math.max(7, Math.min(365, Number(b.maxDaysAhead))) : DEFAULT_BOOKING_SETTINGS.maxDaysAhead,
     rules: String(b.rules || "").trim() || DEFAULT_BOOKING_RULES,
+    blockedDays: (Array.isArray(b.blockedDays) ? b.blockedDays : []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d))),
   };
 }
