@@ -18,6 +18,17 @@ import { REASON_TEXT, SESSION_SALONS, addDays, bookingSettings, indexAvailabilit
 // Una sesión en "Otro lugar" (no es un salón de Jano's) no es un book: suele
 // ser el turno del Civil. Los mensajes la nombran según lo que es.
 function isSalonSession(s) { return SESSION_SALONS.includes(s?.location); }
+// Si el que recibe el mensaje es el homenajeado (ej.: novios, "Juan y Sofía"
+// y le escribimos a Juan), no decimos "el civil de Juan y Sofía": queda "el civil".
+function norm(t) { return String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
+function isOwnEvent(c) {
+  const first = norm((c.clientName || "").trim().split(/\s+/)[0]);
+  return !first || norm(c.honoree).split(/[^a-z0-9]+/).includes(first);
+}
+function sessionLabel(c, s) {
+  const kind = s ? sessionKind(c, s) : "el book";
+  return isOwnEvent(c) || !c.honoree ? kind : `${kind} de ${c.honoree}`;
+}
 function sessionKind(c, s) {
   if (isSalonSession(s)) return "el book";
   const flex = c.flexServices || [];
@@ -43,9 +54,9 @@ const SUSPEND_REASONS = [
 ];
 
 export const DEFAULT_BOOKING_MESSAGES = {
-  link: "¡Hola {nombre}! Para el book de {homenajeado} ya podés elegir día, salón y horario desde este link:\n{link}\n\nAhí también están las normas de reserva. Cualquier duda, escribinos por acá.",
-  reminder: "¡Hola {nombre}! Te recordamos {sesion} de {homenajeado}: {dia} a las {hora} en {lugar}.\n📍 {mapa}\n\nTe pedimos llegar 15 minutos antes. ¡Nos vemos!",
-  suspend: "¡Hola {nombre}! Te escribimos porque tuvimos que suspender {sesion} del {dia} en {lugar}: {motivo}. Perdón por el cambio.\n\nPodés elegir un nuevo turno, sin costo, desde este link:\n{link}",
+  link: "¡Hola chicos! Para {sesion} ya pueden elegir día, salón y horario desde este link:\n{link}\n\nAhí también están las normas de reserva. Cualquier duda, nos escriben por acá.",
+  reminder: "¡Hola chicos! Les recordamos que {cuando} es {sesion}, a las {hora}, en {lugar}. Nosotros vamos a estar unos 30 minutos antes.\n📍 {mapa}\n\n¡Nos vemos!",
+  suspend: "¡Hola chicos! Les escribimos porque tuvimos que suspender {sesion} del {dia} en {lugar}: {motivo}. Perdón por el cambio.\n\nPueden elegir un nuevo turno, sin costo, desde este link:\n{link}",
 };
 
 function esc(v) { return deps.escapeHtml(String(v ?? "")); }
@@ -148,22 +159,20 @@ function messageValues(c, session, extra = {}) {
     nombre: (c.clientName || c.honoree || "").split(" ")[0], homenajeado: c.honoree || "",
     dia: session?.date ? deps.sessionSpeechDateText(session) : "", hora: session?.time ? deps.sessionSpeechTimeText(session.time) : "",
     lugar: session?.location ? (isSalonSession(session) ? deps.sessionPlaceName(session.location) : session.location) : "", mapa: session ? deps.sessionMapsUrl(session) : "",
-    sesion: session ? sessionKind(c, session) : "el book",
+    sesion: sessionLabel(c, session),
+    cuando: session?.date ? (session.date === todayIso() ? "hoy" : session.date === addDays(todayIso(), 1) ? "mañana" : `el ${deps.sessionSpeechDateText(session)}`) : "",
     ...extra,
   };
 }
-function openWhatsapp(c, text) {
-  const phone = deps.whatsappNumber(c.clientPhone);
-  if (!phone) { deps.toast("Este cliente no tiene WhatsApp cargado. Te copié el mensaje."); navigator.clipboard?.writeText(text).catch(() => {}); return false; }
-  deps.openWhatsappApp(`whatsapp://send/?phone=${phone}&text=${encodeURIComponent(text)}`);
-  return true;
-}
+// Los mensajes de Books van al GRUPO del cliente (se copian y se abre el grupo
+// para pegarlos). Si no tiene grupo cargado, app.js abre el chat privado.
+function openWhatsapp(c, text) { return Boolean(deps.sendToGroup(c.id, text)); }
 async function sendLink(clientId) {
   const c = clientById(clientId); if (!c) return;
   try {
     const link = await ensureLink(clientId);
     const text = fill(messages().link, messageValues(c, null, { link: linkUrl(link.token) }));
-    if (openWhatsapp(c, text)) deps.addHistory(clientId, { type: "booking_link_sent", text: "Link de reserva de book enviado por WhatsApp" });
+    if (openWhatsapp(c, text)) deps.addHistory(clientId, { type: "booking_link_sent", text: "Link de reserva de book enviado al grupo de WhatsApp" });
   } catch (e) { console.error(e); deps.toast("No se pudo crear el link de reserva"); }
 }
 async function copyLink(clientId) {
@@ -206,7 +215,7 @@ function reminded(c) { return (c.history || []).some((h) => h.type === "session_
 function sendReminder(clientId) {
   const c = clientById(clientId); if (!c?.photoSession) return;
   const text = fill(messages().reminder, messageValues(c, c.photoSession));
-  if (openWhatsapp(c, text)) deps.addHistory(clientId, { type: "session_reminder", text: "Recordatorio de book enviado por WhatsApp", sessionDate: c.photoSession.date, sessionTime: c.photoSession.time });
+  if (openWhatsapp(c, text)) deps.addHistory(clientId, { type: "session_reminder", text: "Recordatorio de sesión enviado al grupo de WhatsApp", sessionDate: c.photoSession.date, sessionTime: c.photoSession.time });
 }
 async function suspend(clientId, reason) {
   const c = clientById(clientId); if (!c?.photoSession) return;
@@ -260,7 +269,7 @@ function dayHtml() {
 }
 function notifyHtml() {
   if (!toNotify.length) return "";
-  return `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Avisar a estos clientes</h2><span class="muted">Suspendidas · el mensaje lleva el link para elegir otro turno</span></div>${toNotify.map((x) => { const c = clientById(x.clientId); return c ? `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong><br><span class="muted">${esc(x.reason)}</span></div><div class="bk-actions"><button class="primary-btn" data-bk-notify="${c.id}">Avisar por WhatsApp</button></div></div>` : ""; }).join("")}</div>`;
+  return `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Avisar a estos clientes</h2><span class="muted">Suspendidas · el mensaje lleva el link para elegir otro turno</span></div>${toNotify.map((x) => { const c = clientById(x.clientId); return c ? `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong><br><span class="muted">${esc(x.reason)}</span></div><div class="bk-actions"><button class="primary-btn" data-bk-notify="${c.id}">Avisar en el grupo</button></div></div>` : ""; }).join("")}</div>`;
 }
 function waitingRebookHtml() {
   const list = deps.getClients().filter((c) => !c.photoSession?.date && !pendingRequestFor(c.id) && (() => { const h = [...(c.history || [])].reverse().find((x) => x.type === "photo_session" || x.type === "photo_session_suspended"); return h?.type === "photo_session_suspended"; })() && c.eventDate >= todayIso());
@@ -276,7 +285,7 @@ function settingsHtml() {
     <label class="fl">Mensaje con el link<textarea id="bkMsgLink" rows="5">${esc(m.link)}</textarea></label>
     <label class="fl">Recordatorio 48 h<textarea id="bkMsgReminder" rows="5">${esc(m.reminder)}</textarea></label>
     <label class="fl">Aviso de suspensión<textarea id="bkMsgSuspend" rows="5">${esc(m.suspend)}</textarea></label>
-    <p class="template-help">Variables: <code>{nombre}</code> <code>{homenajeado}</code> <code>{link}</code> <code>{dia}</code> <code>{hora}</code> <code>{lugar}</code> <code>{mapa}</code> <code>{motivo}</code> <code>{sesion}</code> (el book / el civil / la sesión de fotos)</p>
+    <p class="template-help">Variables: <code>{nombre}</code> <code>{homenajeado}</code> <code>{link}</code> <code>{dia}</code> <code>{hora}</code> <code>{lugar}</code> <code>{mapa}</code> <code>{motivo}</code> <code>{cuando}</code> (hoy / mañana / el día) <code>{sesion}</code> (ej.: "el book de Sofi" o, si le escribís al homenajeado, solo "el book")</p>
     <div class="modal-actions"><button class="primary-btn" id="bkSaveSettings">Guardar</button></div></div></details>`;
 }
 
@@ -299,7 +308,7 @@ export function reservasPanelHtml(c) {
   if (!deps || c.isExternal || !deps.canScheduleSession(c)) return "";
   const pend = pendingRequestFor(c.id);
   const link = links.get(c.id);
-  return `<div class="speech-panel bk-client"><div class="speech-panel-head"><h3>Reserva del book</h3><span class="muted">${pend ? `Pidió ${esc(deps.dateText(pend.session_date))} · ${esc(pend.session_time)} · ${esc(pend.salon)} — falta aprobar` : link ? "Link creado" : "El cliente elige día, salón y horario desde un link"}</span></div><div class="speech-buttons"><button class="secondary-btn" type="button" data-bk-send-link="${c.id}">Enviar link por WhatsApp</button><button class="ghost-btn" type="button" data-bk-copy-link="${c.id}">Copiar link</button>${pend ? `<button class="primary-btn" type="button" data-bk-approve="${pend.id}">Aprobar pedido</button>` : ""}${c.photoSession?.date ? `<button class="ghost-btn" type="button" data-bk-suspend-detail="${c.id}">Suspender sesión</button>` : ""}</div></div>`;
+  return `<div class="speech-panel bk-client"><div class="speech-panel-head"><h3>Reserva del book</h3><span class="muted">${pend ? `Pidió ${esc(deps.dateText(pend.session_date))} · ${esc(pend.session_time)} · ${esc(pend.salon)} — falta aprobar` : link ? "Link creado" : "El cliente elige día, salón y horario desde un link"}</span></div><div class="speech-buttons"><button class="secondary-btn" type="button" data-bk-send-link="${c.id}">Enviar link al grupo</button><button class="ghost-btn" type="button" data-bk-copy-link="${c.id}">Copiar link</button>${pend ? `<button class="primary-btn" type="button" data-bk-approve="${pend.id}">Aprobar pedido</button>` : ""}${c.photoSession?.date ? `<button class="ghost-btn" type="button" data-bk-suspend-detail="${c.id}">Suspender sesión</button>` : ""}</div></div>`;
 }
 
 function saveSettings() {

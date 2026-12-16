@@ -768,6 +768,17 @@ function sendSpeech(clientId,key){
   client.history.push({date:new Date().toISOString(),text:`Speech "${speechDef?.label||key}" copiado para el grupo`,type:"speech_sent",speechKey:key});
   saveState();
 }
+// Para Books: copia un texto y abre el grupo de WhatsApp del cliente (mismo
+// mecanismo que sendSpeech). Si el cliente no tiene grupo cargado, abre el
+// chat privado con el texto ya escrito. Devuelve "group" | "private" | "".
+function sendGroupText(clientId,text){
+  const client=state.clients.find(c=>c.id===clientId); if(!client)return "";
+  const groupUrl=(client.whatsappGroupUrl||"").trim();
+  if(!groupUrl){const phone=whatsappNumber(client.clientPhone);if(!phone){navigator.clipboard?.writeText(text).catch(()=>{});toast("No tiene grupo ni WhatsApp cargado. Te copié el mensaje.");return "";}openWhatsappApp(`whatsapp://send/?phone=${phone}&text=${encodeURIComponent(text)}`);toast("No tiene grupo cargado: te abrí el chat privado.");return "private";}
+  if(navigator.clipboard?.writeText){navigator.clipboard.writeText(text).then(()=>toast("Mensaje copiado · pegalo (Ctrl+V) en el grupo que se abrió")).catch(()=>prompt("No se pudo copiar automático. Copiá este texto (Ctrl+C) y pegalo en el grupo:",text));openWhatsappGroupLink(groupUrl);}
+  else{openWhatsappGroupLink(groupUrl);prompt("Copiá este texto (Ctrl+C) y pegalo en el grupo:",text);}
+  return "group";
+}
 function addWhatsappSender(){
   const senders=whatsappSenders();
   const newSender={id:uid(),name:""};
@@ -2345,6 +2356,7 @@ initReservas({
   render,
   escapeHtml,dateText,toast,whatsappNumber,openWhatsappApp,canScheduleSession,
   sessionSpeechDateText,sessionSpeechTimeText,sessionPlaceName,sessionMapsUrl,speechMessage,
+  sendToGroup:sendGroupText,
   applySession:applyBookedSession,suspendSession:suspendBookedSession,addHistory:addClientHistory,saveBookingSettings,
   closeDetail:()=>{const d=document.getElementById("detailDialog");if(d.open)d.close();},
   setView,
