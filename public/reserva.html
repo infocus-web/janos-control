@@ -86,10 +86,11 @@
       return `<section class="card status" aria-live="polite"><h2>${done.status === "accepted" ? "¡Listo, tu book quedó reservado!" : "¡Recibimos tu pedido!"}</h2>
         <p class="summary"><strong>${esc(when(done))}</strong></p>
         <p class="muted">${done.status === "accepted" ? "Te escribimos por WhatsApp con la ubicación." : "Lo revisamos y te confirmamos por WhatsApp. Hasta que te confirmemos, el turno queda apartado para vos."}</p>
-        <button class="btn btn-ghost" type="button" data-again>Elegir otro turno</button></section>`;
+        <p class="muted">Podés tener un solo turno: si elegís otro, este se cancela y queda el nuevo.</p>
+        <button class="btn btn-ghost" type="button" data-again>Cambiar por otro turno</button></section>`;
     }
-    if (data.pending) return `<section class="card status"><h2>Tenés un pedido esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p><p class="muted">Te confirmamos por WhatsApp. Si querés cambiarlo, elegí otro turno abajo.</p></section>`;
-    if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p><p class="muted">Si necesitás cambiarlo, elegí otro turno abajo (con al menos 48 horas de anticipación).</p></section>`;
+    if (data.pending) return `<section class="card status"><h2>Tenés un pedido esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p><p class="muted">Te confirmamos por WhatsApp. Podés tener un solo turno: si elegís otro abajo, este pedido se cancela y queda el nuevo.</p></section>`;
+    if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p><p class="muted">Si necesitás cambiarlo, elegí otro turno abajo (con al menos 48 horas de anticipación). Tu turno actual se mantiene hasta que te confirmemos el cambio.</p></section>`;
     if (data.suspended) return `<section class="card status"><h2>Tuvimos que reprogramar tu book</h2><p class="muted">Perdón por el cambio. Elegí un nuevo turno abajo, sin costo.</p></section>`;
     return "";
   }
@@ -108,7 +109,7 @@
       ${opt ? `<div class="step"><p class="step-title" id="t-time">3. Horario</p><div class="slots" role="group" aria-labelledby="t-time">${opt.slots.map((t) => `<button type="button" class="chip${pick.time === t ? " sel" : ""}" data-time="${t}" aria-pressed="${pick.time === t}"><b>${t}</b><small>3 h</small></button>`).join("")}</div></div>` : ""}
       ${pick.date && pick.salon && pick.time ? `<p class="summary step">Elegiste: <strong>${esc(when(pick))}</strong></p>` : ""}
       ${!accepted ? `<p class="muted step">Para reservar, primero aceptá las normas de arriba.</p>` : ""}
-      <button type="button" class="btn" data-book ${pick.date && pick.salon && pick.time && accepted && !busy ? "" : "disabled"}>${busy ? "Reservando…" : (data.autoConfirm ? "Reservar este turno" : "Pedir este turno")}</button>
+      <button type="button" class="btn" data-book ${pick.date && pick.salon && pick.time && accepted && !busy ? "" : "disabled"}>${busy ? "Reservando…" : data.pending ? "Cambiar mi pedido por este turno" : data.session ? "Pedir cambio a este turno" : (data.autoConfirm ? "Reservar este turno" : "Pedir este turno")}</button>
       <p class="msg err" id="err" role="alert"></p></section>`;
   }
 
