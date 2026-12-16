@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0f0a18">
+<title>Reservá tu book · Jano's</title>
+<style>
+  :root { --gold:#c9a84c; --gold-2:#e8c97a; --gold-soft:rgba(201,168,76,.12); --gold-border:rgba(201,168,76,.32); --bg:#0f0a18; --panel:#1a1226; --panel-2:#221833; --line:rgba(255,255,255,.09); --ink:#f3eefb; --muted:#b3a7c8; --ok:#3ecf8e; --warn:#f0b44c; --danger:#ef6b6b; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:var(--bg); color:var(--ink); font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; font-size:16px; line-height:1.45; -webkit-text-size-adjust:100%; }
+  button { font:inherit; color:inherit; }
+  .wrap { max-width:640px; margin:0 auto; padding:20px 16px 80px; }
+  .eyebrow { margin:0; color:var(--gold); font-size:12px; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }
+  h1 { margin:6px 0 4px; font-size:26px; line-height:1.2; }
+  h2 { margin:0 0 10px; font-size:18px; }
+  .muted { color:var(--muted); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:18px; margin-top:16px; }
+  .status { border-color:var(--gold-border); background:linear-gradient(180deg,var(--gold-soft),transparent); }
+  .status strong { color:var(--gold-2); }
+  .rules { white-space:pre-line; margin:0; font-size:15px; }
+  .check { display:flex; gap:10px; align-items:flex-start; margin-top:14px; font-size:15px; cursor:pointer; }
+  .check input { width:22px; height:22px; margin:0; accent-color:var(--gold); flex:none; }
+  .days { display:grid; grid-template-columns:repeat(auto-fill,minmax(92px,1fr)); gap:8px; }
+  .chip { border:1px solid var(--line); background:var(--panel-2); border-radius:12px; padding:10px 8px; min-height:56px; cursor:pointer; text-align:center; }
+  .chip small { display:block; color:var(--muted); font-size:12px; }
+  .chip b { display:block; font-size:16px; }
+  .chip:hover { border-color:var(--gold-border); }
+  .chip.sel { border-color:var(--gold); background:var(--gold-soft); }
+  .chip.sel small { color:var(--gold-2); }
+  .chip:focus-visible, .btn:focus-visible, .check input:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+  .salons { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+  .slots { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .step { margin-top:18px; }
+  .step-title { font-size:14px; color:var(--muted); margin:0 0 8px; }
+  .btn { width:100%; border:0; border-radius:12px; padding:14px; min-height:52px; font-weight:700; cursor:pointer; background:linear-gradient(135deg,var(--gold),#a87830); color:#1a1000; margin-top:18px; }
+  .btn:disabled { opacity:.45; cursor:default; }
+  .btn-ghost { background:transparent; color:var(--gold-2); border:1px solid var(--gold-border); font-weight:600; }
+  .msg { margin:14px 0 0; padding:12px; border-radius:12px; font-size:15px; }
+  .msg.err { background:rgba(239,107,107,.12); color:#ffc2c2; border:1px solid rgba(239,107,107,.32); }
+  .msg.ok { background:rgba(62,207,142,.12); color:#bff2da; border:1px solid rgba(62,207,142,.32); }
+  .msg:empty { display:none; }
+  .summary { font-size:17px; margin:0; }
+  .loader { padding:60px 0; text-align:center; color:var(--muted); }
+  .hidden { display:none !important; }
+  .more { margin-top:10px; }
+  @media (max-width:380px) { .days { grid-template-columns:repeat(3,1fr); } h1 { font-size:23px; } }
+</style>
+</head>
+<body>
+<main class="wrap" id="app">
+  <p class="loader" id="loader">Cargando turnos…</p>
+</main>
+<script>
+(() => {
+  const app = document.getElementById("app");
+  const token = (location.hash || "").replace(/^#/, "").trim();
+  let data = null, pick = { date: "", salon: "", time: "" }, accepted = false, showAll = false, busy = false, done = null;
+  const DAYS_SHOWN = 21;
+
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  const d12 = (s) => new Date(`${s}T12:00:00`);
+  const longDate = (s) => new Intl.DateTimeFormat("es-AR", { weekday:"long", day:"numeric", month:"long" }).format(d12(s));
+  const shortWd = (s) => new Intl.DateTimeFormat("es-AR", { weekday:"short" }).format(d12(s)).replace(".", "");
+  const dayMonth = (s) => new Intl.DateTimeFormat("es-AR", { day:"numeric", month:"short" }).format(d12(s)).replace(".", "");
+  const place = (salon) => salon === "Sans Souci" ? "Palacio Sans Souci" : `Jano's ${salon}`;
+  const when = (x) => `${longDate(x.date)} a las ${x.time} h en ${place(x.salon)}`;
+
+  async function api(action, extra = {}) {
+    const r = await fetch("/api/client-booking", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ action, token, ...extra }) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(body.error || "Algo salió mal. Probá de nuevo."); e.status = r.status; throw e; }
+    return body;
+  }
+
+  function header() {
+    const c = data.client;
+    return `<p class="eyebrow">Jano's · Fotografía</p><h1>¡Hola${c.name ? " " + esc(c.name) : ""}! Reservá tu book</h1>
+      <p class="muted">${esc([c.type, c.honoree].filter(Boolean).join(" de "))}${c.eventDate ? ` · evento el ${esc(longDate(c.eventDate))}` : ""}</p>`;
+  }
+
+  function statusCard() {
+    if (done) {
+      return `<section class="card status" aria-live="polite"><h2>${done.status === "accepted" ? "¡Listo, tu book quedó reservado!" : "¡Recibimos tu pedido!"}</h2>
+        <p class="summary"><strong>${esc(when(done))}</strong></p>
+        <p class="muted">${done.status === "accepted" ? "Te escribimos por WhatsApp con la ubicación." : "Lo revisamos y te confirmamos por WhatsApp. Hasta que te confirmemos, el turno queda apartado para vos."}</p>
+        <button class="btn btn-ghost" type="button" data-again>Elegir otro turno</button></section>`;
+    }
+    if (data.pending) return `<section class="card status"><h2>Tenés un pedido esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p><p class="muted">Te confirmamos por WhatsApp. Si querés cambiarlo, elegí otro turno abajo.</p></section>`;
+    if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p><p class="muted">Si necesitás cambiarlo, elegí otro turno abajo (con al menos 48 horas de anticipación).</p></section>`;
+    if (data.suspended) return `<section class="card status"><h2>Tuvimos que reprogramar tu book</h2><p class="muted">Perdón por el cambio. Elegí un nuevo turno abajo, sin costo.</p></section>`;
+    return "";
+  }
+
+  function pickerCard() {
+    if (!data.days.length) {
+      return `<section class="card"><h2>Elegí tu turno</h2><p class="muted">En este momento no hay turnos libres para elegir online. Escribinos por WhatsApp y lo coordinamos.</p></section>`;
+    }
+    const days = showAll ? data.days : data.days.slice(0, DAYS_SHOWN);
+    const day = data.days.find((d) => d.date === pick.date);
+    const opt = day?.options.find((o) => o.salon === pick.salon);
+    return `<section class="card"><h2>Elegí tu turno</h2>
+      <div class="step"><p class="step-title" id="t-day">1. Día</p><div class="days" role="group" aria-labelledby="t-day">${days.map((d) => `<button type="button" class="chip${pick.date === d.date ? " sel" : ""}" data-date="${d.date}" aria-pressed="${pick.date === d.date}"><small>${esc(shortWd(d.date))}</small><b>${esc(dayMonth(d.date))}</b></button>`).join("")}</div>
+      ${!showAll && data.days.length > DAYS_SHOWN ? `<button type="button" class="btn btn-ghost more" data-more>Ver más días</button>` : ""}</div>
+      ${day ? `<div class="step"><p class="step-title" id="t-salon">2. Salón</p><div class="salons" role="group" aria-labelledby="t-salon">${day.options.map((o) => `<button type="button" class="chip${pick.salon === o.salon ? " sel" : ""}" data-salon="${esc(o.salon)}" aria-pressed="${pick.salon === o.salon}"><b>${esc(place(o.salon))}</b><small>${o.slots.length} horario${o.slots.length === 1 ? "" : "s"}</small></button>`).join("")}</div></div>` : ""}
+      ${opt ? `<div class="step"><p class="step-title" id="t-time">3. Horario</p><div class="slots" role="group" aria-labelledby="t-time">${opt.slots.map((t) => `<button type="button" class="chip${pick.time === t ? " sel" : ""}" data-time="${t}" aria-pressed="${pick.time === t}"><b>${t}</b><small>3 h</small></button>`).join("")}</div></div>` : ""}
+      ${pick.date && pick.salon && pick.time ? `<p class="summary step">Elegiste: <strong>${esc(when(pick))}</strong></p>` : ""}
+      ${!accepted ? `<p class="muted step">Para reservar, primero aceptá las normas de arriba.</p>` : ""}
+      <button type="button" class="btn" data-book ${pick.date && pick.salon && pick.time && accepted && !busy ? "" : "disabled"}>${busy ? "Reservando…" : (data.autoConfirm ? "Reservar este turno" : "Pedir este turno")}</button>
+      <p class="msg err" id="err" role="alert"></p></section>`;
+  }
+
+  function render(errText = "") {
+    if (!data) return;
+    app.innerHTML = `${header()}${statusCard()}${done ? "" : `<section class="card"><h2>Antes de elegir, leé esto</h2><p class="rules">${esc(data.rules)}</p>
+      <label class="check"><input type="checkbox" id="acc" ${accepted ? "checked" : ""}> <span>Leí y acepto las normas de reserva y reprogramación.</span></label></section>${pickerCard()}`}`;
+    if (errText) { const e = document.getElementById("err"); if (e) e.textContent = errText; }
+  }
+
+  function fatal(text) { app.innerHTML = `<p class="eyebrow">Jano's · Fotografía</p><h1>Reservá tu book</h1><p class="msg err" role="alert">${esc(text)}</p>`; }
+
+  async function load() {
+    if (!token) return fatal("Este link no es válido. Pedí uno nuevo por WhatsApp.");
+    try { data = await api("data"); render(); }
+    catch (e) { fatal(e.message); }
+  }
+
+  app.addEventListener("change", (e) => { if (e.target.id === "acc") { accepted = e.target.checked; render(); } });
+  app.addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.date) { pick = { date: b.dataset.date, salon: "", time: "" }; const day = data.days.find((d) => d.date === pick.date); if (day?.options.length === 1) pick.salon = day.options[0].salon; render(); return; }
+    if (b.dataset.salon) { pick.salon = b.dataset.salon; pick.time = ""; render(); return; }
+    if (b.dataset.time) { pick.time = b.dataset.time; render(); return; }
+    if (b.hasAttribute("data-more")) { showAll = true; render(); return; }
+    if (b.hasAttribute("data-again")) { done = null; pick = { date: "", salon: "", time: "" }; await load(); return; }
+    if (b.hasAttribute("data-book")) {
+      if (busy) return; busy = true; render();
+      try {
+        const r = await api("book", pick);
+        done = { ...pick, status: r.status }; busy = false; pick = { date: "", salon: "", time: "" };
+        data = await api("data").catch(() => data); render(); window.scrollTo({ top: 0, behavior: "smooth" });
+      } catch (err) {
+        busy = false;
+        if (err.status === 409) { try { data = await api("data"); } catch {} pick = { date: "", salon: "", time: "" }; }
+        render(err.message);
+      }
+    }
+  });
+  load();
+})();
+</script>
+</body>
+</html>
