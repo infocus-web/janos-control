@@ -117,7 +117,7 @@ export default async function handler(req, res) {
         client: { name: firstName(client), honoree: client.honoree || "", type: client.event_type || "", eventDate: client.event_date || "" },
         rules: ctx.cfg.rules,
         autoConfirm: ctx.cfg.autoConfirm,
-        session, pending, suspended,
+        session, pending, suspended, canBook: !session && !pending,
         days, slots: SESSION_SLOTS, updatedAt,
       });
     }
@@ -125,6 +125,10 @@ export default async function handler(req, res) {
     if (body.action === "book") {
       const date = String(body.date || ""), time = String(body.time || ""), salon = String(body.salon || "");
       if (!isDate(date) || !SESSION_SLOTS.includes(time) || !salonsFor(client).includes(salon)) return send(res, 400, { error: "Elegí un día, un salón y un horario de la lista." });
+      // Un solo turno por cliente: si ya tiene uno pedido o confirmado, el
+      // cambio se pide por el grupo de WhatsApp. El link se vuelve a abrir
+      // cuando Pablo rechaza el pedido o suspende la sesión.
+      if (pending || session) return send(res, 409, { error: "Ya tenés un turno. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.", locked: true });
       const since = new Date(Date.now() - 86400000).toISOString();
       const { count } = await admin.from("session_requests").select("id", { count: "exact", head: true }).eq("client_id", client.id).gte("created_at", since);
       if ((count || 0) >= MAX_REQUESTS_PER_DAY) return send(res, 429, { error: "Hiciste muchos cambios hoy. Escribinos por WhatsApp y lo vemos juntos." });
@@ -134,9 +138,11 @@ export default async function handler(req, res) {
       const st = slotStatus(date, salon, time, ctx.availability, ctx.own);
       if (!st.free) return send(res, 409, { error: "Ese turno se acaba de ocupar. Elegí otro, por favor." });
 
-      // Un pedido pendiente anterior de este cliente queda reemplazado por el nuevo.
+      // Acá el cliente no tiene turno activo (Pablo rechazó el pedido o quitó /
+      // suspendió la sesión): cerramos cualquier pedido viejo que haya quedado
+      // abierto, así no bloquea su turno anterior.
       const { error: cErr } = await admin.from("session_requests").update({ status: "cancelled", decided_at: new Date().toISOString() })
-        .eq("client_id", client.id).eq("status", "pending");
+        .eq("client_id", client.id).in("status", ["pending", "accepted"]);
       if (cErr) throw cErr;
       const status = ctx.cfg.autoConfirm ? "accepted" : "pending";
       const note = String(body.note || "").trim().slice(0, 300) || null;
