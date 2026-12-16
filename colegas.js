@@ -919,7 +919,9 @@ function editFeeBtn(cv) {
   if (!cv || isDebt(cv) || !(hasEditFee(c) || (isSession(cv) && sessionPct(c)))) return "";
   const on = Boolean(cv.with_edit);
   if (cv.payment_id) return on ? `<span class="col-chip ok" title="Pagado con tarifa de edición">✂ Con edición</span>` : "";
-  return `<button class="col-chip ${on ? "ok" : ""}" data-col="toggle-cov-edit" data-id="${cv.id}" aria-pressed="${on}" title="${on ? `Con edición: ${money(c.edit_fee)}. Tocá para pasar a sin edición (${money(c.default_fee)}).` : `Sin edición: ${money(c.default_fee)}. Tocá si este evento lo edita (${money(c.edit_fee)}).`}">✂ ${on ? "Con edición" : "Sin edición"}</button>`;
+  const d = isSession(cv) ? coverageDate(cv) : "";
+  const conE = feeFor(c, cv.client_id, cv.kind || "event", d, true), sinE = feeFor(c, cv.client_id, cv.kind || "event", d, false);
+  return `<button class="col-chip ${on ? "ok" : ""}" data-col="toggle-cov-edit" data-id="${cv.id}" aria-pressed="${on}" title="${on ? `Con edición: ${money(conE)}. Tocá para pasar a sin edición (${money(sinE)}).` : `Sin edición: ${money(sinE)}. Tocá si este evento lo edita (${money(conE)}).`}">✂ ${on ? "Con edición" : "Sin edición"}</button>`;
 }
 async function toggleCoverageEdit(id) {
   const cv = data.coverages.find((x) => x.id === id); if (!cv) return;
