@@ -920,7 +920,7 @@ button.col-chip:hover { filter: brightness(1.15); }
 
 /* Barra de acciones: colores originales, tamaño compacto */
 .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 14px 0 14px; }
-.detail-actions > button { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 700; white-space: nowrap; box-shadow: none; }
+.detail-actions > button, .detail-actions > a { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 700; white-space: nowrap; box-shadow: none; }
 .detail-actions > .contacted, .detail-actions > .sent { flex-direction: row; gap: 6px; }
 .detail-actions > button small { font-size: 10.5px; font-weight: 500; }
 .detail-actions > .secondary-btn { margin-left: auto; }
@@ -956,7 +956,7 @@ button.col-chip:hover { filter: brightness(1.15); }
 .detail-blocks .photo-session-panel > div:first-child { margin-right: auto; }
 
 @media (max-width: 760px) {
-  .detail-actions > button { flex: 1 1 calc(50% - 3px); height: auto; min-height: 40px; white-space: normal; }
+  .detail-actions > button, .detail-actions > a { flex: 1 1 calc(50% - 3px); height: auto; min-height: 40px; white-space: normal; }
   .detail-actions > .secondary-btn { margin-left: 0; }
 }
 
