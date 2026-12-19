@@ -203,7 +203,7 @@ async function decide(requestId, accept, calWin = null) {
     if (calWin && url) { calWin.location.href = url; markCalendar(c); } else calWin?.close();
   } else if (c) {
     deps.addHistory(c.id, { type: "booking_rejected", text: `Pedido de book rechazado (${r.session_date} ${r.session_time} · ${r.salon})` });
-    deps.toast("Pedido rechazado. Avisale al cliente para que elija otro turno.");
+    deps.toast("Pedido rechazado. El cliente ya puede elegir otro turno desde el mismo link: avisale por el grupo.");
   }
   requests = requests.filter((x) => x.status === "pending" || x.status === "accepted");
   deps.render();
@@ -373,7 +373,7 @@ export function initReservas(dependencies) {
     if (d.bkSendLink) { await sendLink(d.bkSendLink); return; }
     if (d.bkCopyLink) { await copyLink(d.bkCopyLink); return; }
     if (d.bkApprove) { let w = null; try { w = window.open("about:blank", "_blank"); } catch {} await decide(d.bkApprove, true, w); return; }
-    if (d.bkReject) { if (confirm("¿Rechazar este pedido?")) await decide(d.bkReject, false); return; }
+    if (d.bkReject) { if (confirm("¿Rechazar este pedido? El turno queda libre y el cliente puede volver a elegir desde su link.")) await decide(d.bkReject, false); return; }
     if (d.bkRemind) { sendReminder(d.bkRemind); return; }
     if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }
     if (t.hasAttribute("data-bk-suspend-cancel")) { suspendOpen = null; deps.render(); return; }
