@@ -897,7 +897,7 @@ function pctHelp(pct) {
 // Monto a pagarle a esa persona por ese trabajo.
 function feeFor(colleague, clientId, kind = "event", date = "", withEdit = false) {
   if (!colleague) return 0;
-  if (!isPercent(colleague) && kind === "session" && sessionPct(colleague)) {
+  if (kind === "session" && sessionPct(colleague)) {
     // Book a %: con edición sobre lo que paga Jano's por el book completo
     // (cobertura + edición); sin edición, solo sobre la cobertura del book.
     const client = clientById(clientId);
@@ -911,8 +911,8 @@ function feeFor(colleague, clientId, kind = "event", date = "", withEdit = false
 }
 // Tarifa fija con edición (ej. $120.000 sin editar / $140.000 editado).
 function hasEditFee(c) { return !isPercent(c) && Number(c?.edit_fee) > 0; }
-// % que cobra por los books/sesiones (solo personal con tarifa fija por evento).
-function sessionPct(c) { return !isPercent(c) && Number(c?.session_percent) > 0 ? Number(c.session_percent) : 0; }
+// % que cobra por los books/sesiones, distinto del de los eventos (opcional).
+function sessionPct(c) { return Number(c?.session_percent) > 0 ? Number(c.session_percent) : 0; }
 // Botón «✂ Con edición» de cada trabajo: cambia el monto entre las dos tarifas.
 function editFeeBtn(cv) {
   const c = colleagueById(cv?.colleague_id);
@@ -935,7 +935,7 @@ async function toggleCoverageEdit(id) {
   toast(withEdit ? `Con edición: ${money(amount)}` : `Sin edición: ${money(amount)}`);
   refreshAll(cv.client_id);
 }
-function payLabel(c) { return isPercent(c) ? `${Number(c.pay_percent)}% de la cobertura${editsEvents(c) ? " + edición" : ""}` : `${money(c.default_fee)}${hasEditFee(c) ? ` · editado ${money(c.edit_fee)}` : ""}${sessionPct(c) ? ` · books ${sessionPct(c)}%` : ""}`; }
+function payLabel(c) { return isPercent(c) ? `${Number(c.pay_percent)}% de la cobertura${editsEvents(c) ? " + edición" : ""}${sessionPct(c) ? ` · books ${sessionPct(c)}%` : ""}` : `${money(c.default_fee)}${hasEditFee(c) ? ` · editado ${money(c.edit_fee)}` : ""}${sessionPct(c) ? ` · books ${sessionPct(c)}%` : ""}`; }
 
 function salonOptions(selected = []) {
   const set = new Set([...(selected || []), ...deps.getClients().map((c) => c.salon).filter(Boolean)]);
@@ -960,7 +960,7 @@ function openColleagueForm(colleague) {
       <label class="${isPercent(c) ? "" : "hidden"}" data-col-pct>Porcentaje (%)<input name="pay_percent" type="number" min="1" max="100" step="0.5" inputmode="decimal" value="${Number(c.pay_percent) || ""}" placeholder="Ej. 30"></label>
       <label class="${isPercent(c) ? "hidden" : ""}" data-col-fixed>Tarifa por evento<input name="default_fee" type="number" min="0" step="1" inputmode="numeric" value="${Number(c.default_fee) || ""}" placeholder="Ej. 60000"></label>
       <label class="${isPercent(c) ? "hidden" : ""}" data-col-fixed>Tarifa con edición <small>(opcional)</small><input name="edit_fee" type="number" min="0" step="1" inputmode="numeric" value="${Number(c.edit_fee) || ""}" placeholder="Ej. 140000"></label>
-      <label class="${isPercent(c) ? "hidden" : ""}" data-col-fixed>Books: % de lo que cobrás <small>(opcional)</small><input name="session_percent" type="number" min="1" max="100" step="0.5" inputmode="decimal" value="${Number(c.session_percent) || ""}" placeholder="Ej. 70"></label>
+      <label>Books: % de lo que cobrás <small>(opcional)</small><input name="session_percent" type="number" min="1" max="100" step="0.5" inputmode="decimal" value="${Number(c.session_percent) || ""}" placeholder="Ej. 70"></label>
       ${c.id ? `<label class="col-check"><input type="checkbox" name="active" ${c.active ? "checked" : ""}> Activo (si lo desactivás, deja de funcionar su calendario)</label>` : ""}
     </div>
     <fieldset class="col-salons"><legend>Salones asignados <small>(ve todos los eventos y tareas de estos salones en su portal)</small></legend>
@@ -991,7 +991,7 @@ async function saveColleagueForm(form) {
     pay_mode: f.get("pay_mode") === "percent" ? "percent" : "fixed",
     pay_percent: f.get("pay_mode") === "percent" ? num(f.get("pay_percent")) || null : null,
     edit_fee: f.get("pay_mode") === "percent" ? null : num(f.get("edit_fee")) || null,
-    session_percent: f.get("pay_mode") === "percent" ? null : Math.min(100, num(f.get("session_percent"))) || null,
+    session_percent: Math.min(100, num(f.get("session_percent"))) || null,
     notes: String(f.get("notes") || "").trim() || null,
     salons: f.getAll("salons").map(String),
     team: String(f.get("team") || "Pablo"),

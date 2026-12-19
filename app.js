@@ -835,20 +835,25 @@ async function openDriveFolder(id){
   const url=(client.driveUrl||"").trim();
   if(!url){openClientForm(client);toast("Pegá el link de Drive para poder abrirlo");return;}
   if(!isHttpUrl(url)){openClientForm(client);toast("El link de Drive debe empezar con https://");return;}
-  if(driveAutoAvailable(client.salon)){
-    try{
-      const {checked,exists}=await checkDriveFolderExists(id);
-      if(checked&&!exists){
-        if(confirm("La carpeta de Drive fue borrada. ¿Querés que se vuelva a crear?")){
-          await createDriveFolder(id);
-        }
-        return;
+  if(!driveAutoAvailable(client.salon)){window.open(url,"janosExternal","noopener,noreferrer");return;}
+  // La pestaña se abre YA, en el mismo click: si se abría después de esperar
+  // la verificación en Drive, el navegador la bloqueaba como pop-up y el
+  // botón parecía no hacer nada.
+  const win=window.open("about:blank","janosExternal");
+  if(win){try{win.opener=null;}catch(_){}}
+  try{
+    const {checked,exists}=await checkDriveFolderExists(id);
+    if(checked&&!exists){
+      if(win)win.close();
+      if(confirm("La carpeta de Drive fue borrada. ¿Querés que se vuelva a crear?")){
+        await createDriveFolder(id);
       }
-    }catch(err){
-      // Si no se pudo verificar (ej. sin conexión), no bloqueamos: abrimos el link como antes.
+      return;
     }
+  }catch(err){
+    // Si no se pudo verificar (ej. sin conexión), no bloqueamos: abrimos el link como antes.
   }
-  window.open(url,"janosExternal","noopener,noreferrer");
+  if(win)win.location.replace(url);else window.open(url,"janosExternal","noopener,noreferrer");
 }
 function addDaysIso(value,days){const d=parseDate(value);d.setDate(d.getDate()+days);return d.toISOString().slice(0,10);}
 function salonSlug(salon){return String(salon||"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/(^-|-$)/g,"");}
