@@ -1,0 +1,281 @@
+diff --git a/api/client-booking.js b/api/client-booking.js
+index 2ec9640..712d3d2 100644
+--- a/api/client-booking.js
++++ b/api/client-booking.js
+@@ -1,5 +1,5 @@
+ import { createClient } from "@supabase/supabase-js";
+-import { SESSION_SALONS, SESSION_SLOTS, addDays, bookingSettings, freeOptionsForDay, indexAvailability, slotStatus, todayArgentina } from "../booking-core.js";
++import { SESSION_SALONS, SESSION_SLOTS, addDays, bookingSettings, freeOptionsForDay, indexAvailability, isConditionalDay, slotStatus, todayArgentina } from "../booking-core.js";
+ 
+ // Link de reserva de books para el cliente (/reserva.html#<token>).
+ // Sin login: el token del link (session_booking_links) es la llave.
+@@ -98,8 +98,8 @@ export default async function handler(req, res) {
+     const { data: lastReq } = await admin.from("session_requests").select("id,session_date,session_time,salon,status,created_at")
+       .eq("client_id", client.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
+     const s = client.photo_session;
+-    const session = s?.date ? { date: s.date, time: s.time, salon: s.location, status: "confirmed" } : null;
+-    const pending = lastReq?.status === "pending" ? { date: lastReq.session_date, time: lastReq.session_time, salon: lastReq.salon, status: "pending" } : null;
++    const session = s?.date ? { date: s.date, time: s.time, salon: s.location, status: "confirmed", conditional: isConditionalDay(s.date) } : null;
++    const pending = lastReq?.status === "pending" ? { date: lastReq.session_date, time: lastReq.session_time, salon: lastReq.salon, status: "pending", conditional: isConditionalDay(lastReq.session_date) } : null;
+     // Suspendida = lo último que pasó con la sesión fue una suspensión (y no hay otra agendada).
+     const lastSessionEvent = [...(client.history || [])].reverse().find((h) => h?.type === "photo_session" || h?.type === "photo_session_suspended");
+     const suspended = !session && lastSessionEvent?.type === "photo_session_suspended";
+@@ -110,7 +110,7 @@ export default async function handler(req, res) {
+       const days = [];
+       for (let d = ctx.from; d <= ctx.to; d = addDays(d, 1)) {
+         const options = freeOptionsForDay(d, ctx.availability, ctx.own, salons);
+-        if (options.length) days.push({ date: d, options });
++        if (options.length) days.push({ date: d, conditional: isConditionalDay(d), options });
+       }
+       const updatedAt = ctx.rows.reduce((m, r) => (r.fetched_at > m ? r.fetched_at : m), "");
+       return send(res, 200, {
+@@ -155,7 +155,7 @@ export default async function handler(req, res) {
+         if (iErr.code === "23505") return send(res, 409, { error: "Ese turno se acaba de ocupar. Elegí otro, por favor." });
+         throw iErr;
+       }
+-      return send(res, 200, { ok: true, status, date, time, salon });
++      return send(res, 200, { ok: true, status, date, time, salon, conditional: isConditionalDay(date) });
+     }
+ 
+     return send(res, 400, { error: "Acción desconocida" });
+diff --git a/app.js b/app.js
+index 68a7144..45b3249 100644
+--- a/app.js
++++ b/app.js
+@@ -1,6 +1,6 @@
+ import { approveMassDeletion, checkDriveFolderExists, clearDriveAccount, clearMyZohoAccount, cloudEnabled, supabase, supabaseUrl, connectDriveAccount, createDriveFolderNow, deleteUser, getAccessProfile, getLatestUpdateAt, getMyDriveAccounts, getSession, listUserProfiles, loadCloudState, notifyAdmin, notifyUserApproved, requestEmailCode, requestPasswordReset, saveDriveRootFolder, saveMyZohoAccount, sendDriveEmailNow, setUserStatus, signIn, signOut, signUp, syncCloudState, updatePassword, verifyEmailCode, verifyMyZohoAccount } from "./cloud.js";
+ import { assignedForClient, colleaguesPanelHtml, initColleagues, loadColleagues, renderColleagues, resetColleagues, shareDriveForClient } from "./colegas.js";
+-import { SESSION_HOLIDAYS, SESSION_SALONS, SESSION_SLOTS, isHoliday, isSessionWeekday, salonDayStatus } from "./booking-core.js";
++import { CONDITIONAL_TEXT, SESSION_HOLIDAYS, SESSION_SALONS, SESSION_SLOTS, isBookableWeekday, isConditionalDay, isHoliday, salonDayStatus } from "./booking-core.js";
+ import { REASON_TEXT, getAvailability, initReservas, loadReservas, renderReservas, reservasPanelHtml, resetReservas, sessionSlotInfo } from "./reservas.js";
+ 
+ const PRODUCTION_HOST = "janos-control.vercel.app";
+@@ -1064,13 +1064,13 @@ function isSessionDayValid(y,m,d){const s=`${y}-${String(m+1).padStart(2,"0")}-$
+ // estudio. Por eso el calendario no filtra los dias por dia de semana
+ // (ver isSessionDayValid arriba); el filtro se aplica recien aca, sobre los
+ // salones propios, dejando "Otro lugar" siempre disponible.
+-function isSalonSessionWeekday(dateStr){if(!dateStr)return true;return isSessionWeekday(dateStr)&&!isHoliday(dateStr);}
++function isSalonSessionWeekday(dateStr){if(!dateStr)return true;return isBookableWeekday(dateStr)&&!isHoliday(dateStr);}
+ function sessionsOnDate(dateStr,excludeClientId){return state.clients.filter(c=>c.id!==excludeClientId&&c.photoSession?.date===dateStr).map(c=>({salon:c.photoSession.location,time:c.photoSession.time}));}
+ function renderSessionCalendar(){const{y,m,date}=sessionPicker;const fd=new Date(y,m,1).getDay();const off=(fd+6)%7;const dim=new Date(y,m+1,0).getDate();let cells="";for(let i=0;i<off;i++)cells+=`<div class="cd"></div>`;for(let d=1;d<=dim;d++){const s=`${y}-${String(m+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`,ok=isSessionDayValid(y,m,d),sel=date===s,today=s===todayIso();cells+=`<div class="cd${ok?" av":""}${sel?" sel":""}${today?" today":""}" ${ok?`data-session-day="${s}"`:""}>${d}</div>`;}const monthLabel=new Intl.DateTimeFormat("es-AR",{month:"long",year:"numeric"}).format(new Date(y,m,1));return `<div class="cal-wrap"><div class="cal-top"><button type="button" class="cal-nav" data-session-cal-prev>&lsaquo;</button><div class="cal-mo">${monthLabel}</div><button type="button" class="cal-nav" data-session-cal-next>&rsaquo;</button></div><div class="cal-inner"><div class="cal-wds">${["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"].map(w=>`<div class="wd">${w}</div>`).join("")}</div><div class="cal-days-mini">${cells}</div></div></div>`;}
+ // Estado de un salón ese día según VANTIS (copiado en salon_book_availability).
+ // Si no hay datos copiados para ese día, solo se mira día de semana y feriado.
+-function salonChipState(date,salon){const st=salonDayStatus(date,salon,getAvailability());if(st.ok)return {ok:true,note:""};if(st.reason==="nodata")return isSalonSessionWeekday(date)?{ok:true,note:"Sin datos de VANTIS"}:{ok:false,note:REASON_TEXT[isHoliday(date)?"holiday":"weekday"]};return {ok:false,note:REASON_TEXT[st.reason]||""};}
+-function renderSessionSalons(){const{date,salon,clientId,customMode}=sessionPicker;const occupied=date?sessionsOnDate(date,clientId):[];const salonDelDia=occupied[0]?.salon||null;const salonDelDiaConocido=salonDelDia&&SESSION_SALONS.includes(salonDelDia);const diaHabilSalon=isSalonSessionWeekday(date);const chips=SESSION_SALONS.map(n=>{const esSalonDelDia=salonDelDia===n,vs=salonChipState(date,n),sinCupo=vs.ok&&!vs.note&&SESSION_SLOTS.every(t=>sessionSlotInfo(date,n,t,clientId).reason==="full"),bloqueado=!vs.ok||sinCupo||(salonDelDia&&!esSalonDelDia),sel=!customMode&&salon===n;const nota=esSalonDelDia?"Tenés sesión agendada este día":!vs.ok?vs.note:sinCupo?REASON_TEXT.full:vs.note;return `<div class="ssc${sel?" sel":""}${bloqueado?" bkd":""}" ${bloqueado?"":`data-session-salon="${n}"`}>${n}${nota?`<br><small style="color:${esSalonDelDia?"var(--gold-2)":"var(--muted)"}">${escapeHtml(nota)}</small>`:""}</div>`;}).join("");const customBloqueado=Boolean(salonDelDiaConocido);const customChip=`<div class="ssc ssc-custom${customMode?" sel":""}${customBloqueado?" bkd":""}" ${customBloqueado?"":"data-session-custom"}>&#9998; Otro lugar</div>`;const aviso=!diaHabilSalon?`<p class="session-hint">Este día no es hábil para sesiones en salón (lunes a jueves, sin feriados) — elegí "Otro lugar" para citas externas, como un turno civil.</p>`:(salonDelDia&&!salonDelDiaConocido)?`<p class="session-hint">Ya hay una sesión ese día en "${escapeHtml(salonDelDia)}". Elegí "Otro lugar" para sumarte ahí.</p>`:"";const campoManual=customMode?`<label class="fl" style="margin-top:10px">Lugar<input type="text" id="sessionCustomLocation" placeholder="Dirección o nombre del lugar" maxlength="120" value="${escapeHtml(SESSION_SALONS.includes(salon)?"":salon)}"></label>`:"";return `<div class="session-salon-grid">${chips}${customChip}</div>${aviso}${campoManual}`;}
++function salonChipState(date,salon){const st=salonDayStatus(date,salon,getAvailability());if(st.ok)return {ok:true,cond:Boolean(st.conditional),note:st.conditional?"Viernes condicional":""};if(st.reason==="nodata")return isSalonSessionWeekday(date)?{ok:true,note:"Sin datos de VANTIS"}:{ok:false,note:REASON_TEXT[isHoliday(date)?"holiday":"weekday"]};return {ok:false,note:REASON_TEXT[st.reason]||""};}
++function renderSessionSalons(){const{date,salon,clientId,customMode}=sessionPicker;const occupied=date?sessionsOnDate(date,clientId):[];const salonDelDia=occupied[0]?.salon||null;const salonDelDiaConocido=salonDelDia&&SESSION_SALONS.includes(salonDelDia);const diaHabilSalon=isSalonSessionWeekday(date);const chips=SESSION_SALONS.map(n=>{const esSalonDelDia=salonDelDia===n,vs=salonChipState(date,n),sinCupo=vs.ok&&(!vs.note||vs.cond)&&SESSION_SLOTS.every(t=>sessionSlotInfo(date,n,t,clientId).reason==="full"),bloqueado=!vs.ok||sinCupo||(salonDelDia&&!esSalonDelDia),sel=!customMode&&salon===n;const nota=esSalonDelDia?"Tenés sesión agendada este día":!vs.ok?vs.note:sinCupo?REASON_TEXT.full:vs.note;return `<div class="ssc${sel?" sel":""}${bloqueado?" bkd":""}" ${bloqueado?"":`data-session-salon="${n}"`}>${n}${nota?`<br><small style="color:${esSalonDelDia?"var(--gold-2)":"var(--muted)"}">${escapeHtml(nota)}</small>`:""}</div>`;}).join("");const customBloqueado=Boolean(salonDelDiaConocido);const customChip=`<div class="ssc ssc-custom${customMode?" sel":""}${customBloqueado?" bkd":""}" ${customBloqueado?"":"data-session-custom"}>&#9998; Otro lugar</div>`;const aviso=!diaHabilSalon?`<p class="session-hint">Este día no es hábil para sesiones en salón (lunes a jueves, y viernes condicional; sin feriados) — elegí "Otro lugar" para citas externas, como un turno civil.</p>`:(salonDelDia&&!salonDelDiaConocido)?`<p class="session-hint">Ya hay una sesión ese día en "${escapeHtml(salonDelDia)}". Elegí "Otro lugar" para sumarte ahí.</p>`:(date&&isConditionalDay(date))?`<p class="session-hint">${escapeHtml(CONDITIONAL_TEXT)}.</p>`:"";const campoManual=customMode?`<label class="fl" style="margin-top:10px">Lugar<input type="text" id="sessionCustomLocation" placeholder="Dirección o nombre del lugar" maxlength="120" value="${escapeHtml(SESSION_SALONS.includes(salon)?"":salon)}"></label>`:"";return `<div class="session-salon-grid">${chips}${customChip}</div>${aviso}${campoManual}`;}
+ function renderSessionSlots(){const{date,salon,time,clientId,customTimeMode}=sessionPicker;const occupied=(date&&salon)?sessionsOnDate(date,clientId).filter(s=>s.salon===salon).map(s=>s.time):[];const chips=SESSION_SLOTS.map(s=>{const sinCupo=Boolean(date&&salon)&&sessionSlotInfo(date,salon,s,clientId).reason==="full";const bkd=occupied.includes(s)||sinCupo,sel=!customTimeMode&&time===s;return `<div class="ssl${bkd?" bkd":""}${sel?" sel":""}" ${bkd?"":`data-session-slot="${s}"`}><div class="ssl-t">${s}</div><div class="ssl-s ${bkd?"bkd":sel?"sel":"ok"}">${occupied.includes(s)?"Ocupado":sinCupo?"Sin cupo":sel?"✓ Elegido":"Libre"}</div></div>`;}).join("");const customChip=`<div class="ssl ssl-custom${customTimeMode?" sel":""}" data-session-time-custom><div class="ssl-t" style="font-size:13px">&#9998;</div><div class="ssl-s ${customTimeMode?"sel":"ok"}">Otro horario</div></div>`;const campoManual=customTimeMode?`<label class="fl" style="margin-top:10px">Hora<input type="time" id="sessionCustomTime" value="${SESSION_SLOTS.includes(time)?"":time}"></label>`:"";return `<div class="session-slot-grid">${chips}${customChip}</div>${campoManual}`;}
+ function syncSessionFormFields(){const form=document.getElementById("photoSessionForm");form.elements.date.value=sessionPicker.date;form.elements.location.value=sessionPicker.salon;form.elements.time.value=sessionPicker.time;const btn=document.getElementById("saveSessionBtn");if(btn)btn.disabled=!(sessionPicker.date&&sessionPicker.salon&&sessionPicker.time);}
+ function updateSessionDerived(){document.getElementById("sessionSlotGrid").innerHTML=(sessionPicker.date&&sessionPicker.salon)?renderSessionSlots():`<p class="session-hint">Elegí un salón primero.</p>`;if(sessionPicker.customTimeMode)document.getElementById("sessionCustomTime")?.focus();syncSessionFormFields();}
+diff --git a/booking-core.js b/booking-core.js
+index 9d223e6..3af1d29 100644
+--- a/booking-core.js
++++ b/booking-core.js
+@@ -12,19 +12,22 @@ export const SESSION_SALONS = ["Pilar Hotel","Del Viso","Acceso Oeste","Hurlingh
+ export const SESSION_SLOTS = ["13:00","15:00","17:00"];
+ // En VANTIS una sesión normal ocupa el salón 3 horas.
+ export const SESSION_MINUTES = 180;
+-// Norma de Pablo: books de lunes a jueves, excepto feriados (aunque VANTIS
+-// tome books también los viernes).
++// Norma de Pablo: books de lunes a jueves, excepto feriados.
+ export const SESSION_WEEKDAYS = [1, 2, 3, 4];
++// Viernes: se puede pedir, pero es CONDICIONAL: si después se suma un evento
++// en el salón ese día, hay que reprogramar. Sábados y domingos, nunca.
++export const SESSION_CONDITIONAL_WEEKDAYS = [5];
+ 
+ // Feriados nacionales en días de semana. Fuente: argentina.gob.ar y
+-// cronista.com/feriados (2027). Los trasladables de 2027 (17/6, 17/8, 12/10,
+-// 20/11) todavía no tienen fecha final publicada: sumarlos cuando salga.
++// argentina.travel (calendario 2027, 3/12/2026): trasladables 2027 → 21/6,
++// 16/8 y 11/10. Faltan los 3 días no laborables con fines turísticos de 2027:
++// sumarlos cuando se publiquen.
+ export const SESSION_HOLIDAYS = new Set([
+   "2025-01-01","2025-03-03","2025-03-04","2025-03-24","2025-04-02","2025-04-18","2025-05-01","2025-05-25",
+   "2026-01-01","2026-02-16","2026-02-17","2026-03-23","2026-03-24","2026-04-02","2026-04-03","2026-05-25","2026-06-15",
+   "2026-07-09","2026-08-17","2026-10-12","2026-11-23","2026-12-07","2026-12-08","2026-12-25",
+   "2027-01-01","2027-02-08","2027-02-09","2027-03-24","2027-03-25","2027-03-26","2027-04-02","2027-05-25",
+-  "2027-07-09","2027-12-08"
++  "2027-06-21","2027-07-09","2027-08-16","2027-10-11","2027-12-08"
+ ]);
+ 
+ export function toMinutes(hm) { const [h, m] = String(hm || "").split(":").map(Number); return (h || 0) * 60 + (m || 0); }
+@@ -33,6 +36,10 @@ function weekday(dateStr) { return new Date(`${dateStr}T12:00:00`).getDay(); }
+ 
+ export function isSessionWeekday(dateStr) { return SESSION_WEEKDAYS.includes(weekday(dateStr)); }
+ export function isHoliday(dateStr) { return SESSION_HOLIDAYS.has(dateStr); }
++// Viernes (no feriado): turno condicional.
++export function isConditionalDay(dateStr) { return SESSION_CONDITIONAL_WEEKDAYS.includes(weekday(dateStr)) && !isHoliday(dateStr); }
++// Día en que se puede pedir un book (lunes a jueves, o viernes condicional), sin contar feriados.
++export function isBookableWeekday(dateStr) { return isSessionWeekday(dateStr) || SESSION_CONDITIONAL_WEEKDAYS.includes(weekday(dateStr)); }
+ 
+ // Agrupa las filas de salon_book_availability por "fecha|salón".
+ // blockedDays: días que Pablo bloqueó a mano (no se ofrecen en ningún salón).
+@@ -44,16 +51,17 @@ export function indexAvailability(rows, blockedDays = []) {
+ }
+ 
+ // Estado del salón ese día según VANTIS.
+-// → { ok, reason } reason: "holiday" | "weekday" | "event" | "blocked" | "nodata"
++// → { ok, reason, conditional } reason: "holiday" | "weekday" | "event" | "blocked" | "nodata"
++// conditional: true los viernes (se puede reservar, pero se reprograma si entra un evento).
+ export function salonDayStatus(dateStr, salon, availability) {
+   if (isHoliday(dateStr)) return { ok: false, reason: "holiday" };
+-  if (!isSessionWeekday(dateStr)) return { ok: false, reason: "weekday" };
++  if (!isBookableWeekday(dateStr)) return { ok: false, reason: "weekday" };
+   if (availability.blockedDays?.has(dateStr)) return { ok: false, reason: "ownBlocked" };
+   const row = availability.get(`${dateStr}|${salon}`);
+   if (!row) return { ok: false, reason: "nodata" };
+   if (row.has_event) return { ok: false, reason: "event" };
+   if (row.blocked || !row.bookable) return { ok: false, reason: "blocked" };
+-  return { ok: true, reason: "" };
++  return { ok: true, reason: "", conditional: isConditionalDay(dateStr) };
+ }
+ 
+ // ownSessions: sesiones nuestras ya tomadas [{date,time,salon,code}] (sin la
+@@ -91,7 +99,7 @@ export function freeOptionsForDay(dateStr, availability, ownSessions, salons = S
+ export const REASON_TEXT = {
+   holiday: "Feriado",
+   ownBlocked: "Día bloqueado por vos",
+-  weekday: "Solo lunes a jueves",
++  weekday: "Sábados y domingos no hay books",
+   event: "Hay evento en el salón",
+   blocked: "El salón no toma books ese día",
+   nodata: "Sin datos de VANTIS",
+@@ -99,6 +107,7 @@ export const REASON_TEXT = {
+   own: "Ya hay una sesión a esa hora",
+   full: "Salón sin cupo en VANTIS",
+ };
++export const CONDITIONAL_TEXT = "Viernes condicional: si se suma un evento en el salón, se reprograma";
+ 
+ export function addDays(dateStr, n) {
+   const d = new Date(`${dateStr}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n);
+@@ -108,6 +117,7 @@ export function todayArgentina() { return new Date(Date.now() - 3 * 3600000).toI
+ 
+ // Reglas que el cliente ve antes de elegir (editables en Configuración).
+ export const DEFAULT_BOOKING_RULES = `• El book se hace en un salón de Jano's, de lunes a jueves (excepto feriados), en el horario que elijas acá.
++• Los viernes también se pueden pedir, pero son turnos condicionales: si se suma un evento en el salón ese día, vamos a tener que reprogramarlo.
+ • Tu turno queda reservado cuando te lo confirmamos por WhatsApp.
+ • Si surge un evento en el salón, mal clima u otro imprevisto, puede que tengamos que reprogramar. Te avisamos lo antes posible y elegís un nuevo turno desde este mismo link, sin costo.
+ • Si necesitás cambiar el día, avisanos con al menos 48 horas de anticipación.
+diff --git a/public/reserva.html b/public/reserva.html
+index deddfc9..388755a 100644
+--- a/public/reserva.html
++++ b/public/reserva.html
+@@ -30,6 +30,9 @@
+   .chip:hover { border-color:var(--gold-border); }
+   .chip.sel { border-color:var(--gold); background:var(--gold-soft); }
+   .chip.sel small { color:var(--gold-2); }
++  .chip.cond { border-style:dashed; }
++  .chip .tag { color:var(--warn); font-size:11px; font-weight:600; }
++  .note-cond { margin:12px 0 0; padding:12px; border-radius:12px; font-size:15px; background:rgba(240,180,76,.10); border:1px solid rgba(240,180,76,.35); color:#ffe2b0; }
+   .chip:focus-visible, .btn:focus-visible, .check input:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+   .salons { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+   .slots { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+@@ -67,6 +70,9 @@
+   const dayMonth = (s) => new Intl.DateTimeFormat("es-AR", { day:"numeric", month:"short" }).format(d12(s)).replace(".", "");
+   const place = (salon) => salon === "Sans Souci" ? "Palacio Sans Souci" : `Jano's ${salon}`;
+   const when = (x) => `${longDate(x.date)} a las ${x.time} h en ${place(x.salon)}`;
++  const isFri = (s) => d12(s).getDay() === 5;
++  const COND_NOTE = "Los viernes son turnos condicionales: si se suma un evento en el salón ese día, vamos a tener que reprogramar tu book. Si pasa, te avisamos lo antes posible y elegís otro turno sin costo.";
++  const condNote = (x) => (x && (x.conditional ?? isFri(x.date))) ? `<p class="note-cond">${esc(COND_NOTE)}</p>` : "";
+ 
+   async function api(action, extra = {}) {
+     const r = await fetch("/api/client-booking", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ action, token, ...extra }) });
+@@ -84,12 +90,12 @@
+   function statusCard() {
+     if (done) {
+       return `<section class="card status" aria-live="polite"><h2>${done.status === "accepted" ? "¡Listo, tu book quedó reservado!" : "¡Recibimos tu pedido!"}</h2>
+-        <p class="summary"><strong>${esc(when(done))}</strong></p>
++        <p class="summary"><strong>${esc(when(done))}</strong></p>${condNote(done)}
+         <p class="muted">${done.status === "accepted" ? "Te escribimos por WhatsApp con la ubicación." : "Lo revisamos y te confirmamos por WhatsApp. Hasta que te confirmemos, el turno queda apartado para vos."}</p>
+         <p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
+     }
+-    if (data.pending) return `<section class="card status"><h2>Tenés un pedido esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p><p class="muted">Te confirmamos por WhatsApp. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
+-    if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p><p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp con al menos 48 horas de anticipación.</p></section>`;
++    if (data.pending) return `<section class="card status"><h2>Tenés un pedido esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p>${condNote(data.pending)}<p class="muted">Te confirmamos por WhatsApp. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
++    if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p>${condNote(data.session)}<p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp con al menos 48 horas de anticipación.</p></section>`;
+     if (data.suspended) return `<section class="card status"><h2>Tuvimos que reprogramar tu book</h2><p class="muted">Perdón por el cambio. Elegí un nuevo turno abajo, sin costo.</p></section>`;
+     return "";
+   }
+@@ -102,8 +108,9 @@
+     const day = data.days.find((d) => d.date === pick.date);
+     const opt = day?.options.find((o) => o.salon === pick.salon);
+     return `<section class="card"><h2>Elegí tu turno</h2>
+-      <div class="step"><p class="step-title" id="t-day">1. Día</p><div class="days" role="group" aria-labelledby="t-day">${days.map((d) => `<button type="button" class="chip${pick.date === d.date ? " sel" : ""}" data-date="${d.date}" aria-pressed="${pick.date === d.date}"><small>${esc(shortWd(d.date))}</small><b>${esc(dayMonth(d.date))}</b></button>`).join("")}</div>
++      <div class="step"><p class="step-title" id="t-day">1. Día</p><div class="days" role="group" aria-labelledby="t-day">${days.map((d) => `<button type="button" class="chip${pick.date === d.date ? " sel" : ""}${d.conditional ? " cond" : ""}" data-date="${d.date}" aria-pressed="${pick.date === d.date}"${d.conditional ? ` aria-label="${esc(longDate(d.date))}, turno condicional"` : ""}><small>${esc(shortWd(d.date))}</small><b>${esc(dayMonth(d.date))}</b>${d.conditional ? `<span class="tag">condicional</span>` : ""}</button>`).join("")}</div>
+       ${!showAll && data.days.length > DAYS_SHOWN ? `<button type="button" class="btn btn-ghost more" data-more>Ver más días</button>` : ""}</div>
++      ${day?.conditional ? condNote(day) : ""}
+       ${day ? `<div class="step"><p class="step-title" id="t-salon">2. Salón</p><div class="salons" role="group" aria-labelledby="t-salon">${day.options.map((o) => `<button type="button" class="chip${pick.salon === o.salon ? " sel" : ""}" data-salon="${esc(o.salon)}" aria-pressed="${pick.salon === o.salon}"><b>${esc(place(o.salon))}</b><small>${o.slots.length} horario${o.slots.length === 1 ? "" : "s"}</small></button>`).join("")}</div></div>` : ""}
+       ${opt ? `<div class="step"><p class="step-title" id="t-time">3. Horario</p><div class="slots" role="group" aria-labelledby="t-time">${opt.slots.map((t) => `<button type="button" class="chip${pick.time === t ? " sel" : ""}" data-time="${t}" aria-pressed="${pick.time === t}"><b>${t}</b><small>3 h</small></button>`).join("")}</div></div>` : ""}
+       ${pick.date && pick.salon && pick.time ? `<p class="summary step">Elegiste: <strong>${esc(when(pick))}</strong></p>` : ""}
+@@ -140,7 +147,7 @@
+       if (busy) return; busy = true; render();
+       try {
+         const r = await api("book", pick);
+-        done = { ...pick, status: r.status }; busy = false; pick = { date: "", salon: "", time: "" };
++        done = { ...pick, status: r.status, conditional: r.conditional }; busy = false; pick = { date: "", salon: "", time: "" };
+         data = await api("data").catch(() => data); render(); window.scrollTo({ top: 0, behavior: "smooth" });
+       } catch (err) {
+         busy = false;
+diff --git a/reservas.js b/reservas.js
+index f338384..e475d55 100644
+--- a/reservas.js
++++ b/reservas.js
+@@ -13,7 +13,7 @@
+ // y Pablo lo envía.
+ // ─────────────────────────────────────────────────────────────────────────
+ import { cloudEnabled, supabase } from "./cloud.js";
+-import { REASON_TEXT, SESSION_SALONS, addDays, bookingSettings, indexAvailability, slotStatus } from "./booking-core.js";
++import { CONDITIONAL_TEXT, REASON_TEXT, SESSION_SALONS, addDays, bookingSettings, indexAvailability, isConditionalDay, slotStatus } from "./booking-core.js";
+ 
+ // Una sesión en "Otro lugar" (no es un salón de Jano's) no es un book: suele
+ // ser el turno del Civil. Los mensajes la nombran según lo que es.
+@@ -258,7 +258,7 @@ function pendingHtml() {
+   return list.map((r) => {
+     const c = clientById(r.client_id); if (!c) return "";
+     const st = slotStatus(r.session_date, r.salon, r.session_time, availability, takenSessions(r.client_id));
+-    return `<div class="bk-row"><div>${sessionLine(c, { date: r.session_date, time: r.session_time, location: r.salon })}${r.client_note ? `<br><small class="muted">“${esc(r.client_note)}”</small>` : ""}${st.free ? "" : `<br><small class="bk-warn">${esc(REASON_TEXT[st.reason] || "")}</small>`}</div><div class="bk-actions"><button class="primary-btn" data-bk-approve="${r.id}">Aprobar</button><button class="ghost-btn" data-bk-reject="${r.id}">Rechazar</button></div></div>`;
++    return `<div class="bk-row"><div>${sessionLine(c, { date: r.session_date, time: r.session_time, location: r.salon })}${r.client_note ? `<br><small class="muted">“${esc(r.client_note)}”</small>` : ""}${st.free ? "" : `<br><small class="bk-warn">${esc(REASON_TEXT[st.reason] || "")}</small>`}${isConditionalDay(r.session_date) ? `<br><small class="bk-warn">${esc(CONDITIONAL_TEXT)}</small>` : ""}</div><div class="bk-actions"><button class="primary-btn" data-bk-approve="${r.id}">Aprobar</button><button class="ghost-btn" data-bk-reject="${r.id}">Rechazar</button></div></div>`;
+   }).join("");
+ }
+ function upcomingHtml() {
+@@ -286,6 +286,23 @@ function waitingRebookHtml() {
+   if (!list.length) return `<p class="muted">Nadie esperando nuevo turno.</p>`;
+   return list.map((c) => `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)} · evento ${esc(deps.dateText(c.eventDate))}</span></div><div class="bk-actions"><button class="ghost-btn" data-bk-send-link="${c.id}">Reenviar link</button></div></div>`).join("");
+ }
++// ── Viernes condicionales: si VANTIS marca un evento ese día en el salón,
++// la sesión hay que reprogramarla (norma de Pablo).
++function fridayAtRisk() {
++  const today = todayIso();
++  return deps.getClients().filter((c) => {
++    const s = c.photoSession;
++    if (!s?.date || s.date < today || !isSalonSession(s) || !isConditionalDay(s.date)) return false;
++    const row = availability.get(`${s.date}|${s.location}`);
++    return Boolean(row?.has_event);
++  }).sort((a, b) => a.photoSession.date.localeCompare(b.photoSession.date));
++}
++function fridayAtRiskHtml() {
++  const list = fridayAtRisk();
++  if (!list.length) return "";
++  return `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Viernes para reprogramar</h2><span class="muted">Entró un evento en el salón · el aviso lleva el link para elegir otro turno</span></div>${list.map((c) => `<div class="bk-row"><div>${sessionLine(c, c.photoSession)}<br><small class="bk-warn">Hay evento en el salón ese viernes (VANTIS)</small></div><div class="bk-actions"><button class="danger-btn" data-bk-suspend-event="${c.id}">Suspender y avisar</button></div></div>`).join("")}</div>`;
++}
++
+ // ── Días bloqueados a mano (vacaciones, otro trabajo, etc.) ─────────────
+ let blockForm = { from: "", to: "" };
+ function blockedHtml() {
+@@ -333,7 +350,7 @@ export function renderReservas() {
+   if (!view || !deps) return;
+   if (status === "error") { view.innerHTML = `<div class="panel"><p class="muted">No se pudieron cargar las reservas: ${esc(loadError)}</p><button class="secondary-btn" data-bk-reload>Reintentar</button></div>`; return; }
+   const pend = requests.filter((r) => r.status === "pending").length;
+-  view.innerHTML = `${notifyHtml()}
++  view.innerHTML = `${fridayAtRiskHtml()}${notifyHtml()}
+   <div class="panel bk-panel"><div class="panel-head"><h2>Pedidos para aprobar ${pend ? `<b class="bk-count">${pend}</b>` : ""}</h2><span class="muted">${cfg().autoConfirm ? "Confirmación automática activada" : "Los clientes eligen; vos aprobás"}</span></div>${pendingHtml()}</div>
+   <div class="panel bk-panel"><div class="panel-head"><h2>Próximas sesiones</h2><span class="muted">14 días · recordatorio 48 h</span></div>${upcomingHtml()}</div>
+   <div class="panel bk-panel"><div class="panel-head"><h2>Esperando nuevo turno</h2><span class="muted">Sesiones suspendidas</span></div>${waitingRebookHtml()}</div>
+@@ -376,6 +393,7 @@ export function initReservas(dependencies) {
+     if (d.bkReject) { if (confirm("¿Rechazar este pedido? El turno queda libre y el cliente puede volver a elegir desde su link.")) await decide(d.bkReject, false); return; }
+     if (d.bkRemind) { sendReminder(d.bkRemind); return; }
+     if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }
++    if (d.bkSuspendEvent) { await suspend(d.bkSuspendEvent, SUSPEND_REASONS[0]); deps.render(); return; }
+     if (t.hasAttribute("data-bk-suspend-cancel")) { suspendOpen = null; deps.render(); return; }
+     if (d.bkSuspendOk) {
+       const reason = document.querySelector(`[data-bk-reason="${CSS.escape(d.bkSuspendOk)}"]`)?.value || SUSPEND_REASONS[0];
