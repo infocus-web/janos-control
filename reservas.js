@@ -181,26 +181,30 @@ async function copyLink(clientId) {
 }
 
 // ── Aprobar / rechazar ──────────────────────────────────────────────────
-// calWin: pestaña abierta en el mismo click (si se abre después de esperar a la
-// base, el navegador la bloquea). Ahí se carga el evento de Google Calendar.
-async function decide(requestId, accept, calWin = null) {
-  const r = requests.find((x) => x.id === requestId); if (!r) { calWin?.close(); return; }
+// Al aprobar, la sesión se guarda sola en el Google Calendar conectado
+// (Edge Function google-calendar-write). Si falla, queda el botón manual.
+async function decide(requestId, accept) {
+  const r = requests.find((x) => x.id === requestId); if (!r) return;
   const c = clientById(r.client_id);
   if (accept) {
     const st = slotStatus(r.session_date, r.salon, r.session_time, availability, takenSessions(r.client_id));
-    if (!st.free && !confirm(`Ojo: ${REASON_TEXT[st.reason] || "ese turno ya no figura libre"}. ¿Aprobar igual?`)) { calWin?.close(); return; }
+    if (!st.free && !confirm(`Ojo: ${REASON_TEXT[st.reason] || "ese turno ya no figura libre"}. ¿Aprobar igual?`)) return;
   }
   const now = new Date().toISOString();
   const patch = accept ? { status: "accepted", decided_at: now, applied_at: now } : { status: "rejected", decided_at: now };
   const { error } = await supabase.from("session_requests").update(patch).eq("id", r.id);
-  if (error) { console.error(error); calWin?.close(); deps.toast("No se pudo guardar"); return; }
+  if (error) { console.error(error); deps.toast("No se pudo guardar"); return; }
   Object.assign(r, patch);
   if (accept && c) {
     deps.applySession(c.id, { date: r.session_date, time: r.session_time, location: r.salon, notes: [r.client_note, travelText(r)].filter(Boolean).join("\n") }, "Pedido del cliente aprobado");
     const text = deps.speechMessage(c, "sessionConfirmed");
     openWhatsapp(c, text);
-    const url = deps.calendarUrl(c.id);
-    if (calWin && url) { calWin.location.href = url; markCalendar(c); } else calWin?.close();
+    // Se guarda sola en el Google Calendar conectado (fotoyvideojanosquinta@gmail.com).
+    const cal = await deps.saveSessionToCalendar(c.id);
+    if (cal?.ok) { const cc = clientById(c.id); if (cc?.photoSession) deps.addHistory(c.id, { type: "gcal_opened", text: "Sesión guardada automáticamente en Google Calendar", sessionDate: cc.photoSession.date, sessionTime: cc.photoSession.time, location: cc.photoSession.location }); }
+    else deps.toast(cal?.error === "needs_reconnect" || cal?.error === "not_connected"
+      ? "Aprobada. No se guardó en Google Calendar: reconectalo (arriba en Books) o usá \"Agregar a Calendar\"."
+      : "Aprobada. No se pudo guardar en Google Calendar: usá \"Agregar a Calendar\" en Próximas sesiones.");
   } else if (c) {
     deps.addHistory(c.id, { type: "booking_rejected", text: `Pedido de book rechazado (${r.session_date} ${r.session_time} · ${r.salon})` });
     deps.toast("Pedido rechazado. El cliente ya puede elegir otro turno desde el mismo link: avisale por el grupo.");
@@ -231,6 +235,8 @@ async function suspend(clientId, reason) {
   const c = clientById(clientId); if (!c?.photoSession) return;
   const previous = { ...c.photoSession };
   deps.suspendSession(clientId, reason);
+  // Si la sesión se había guardado sola en Google Calendar, se borra de ahí.
+  deps.removeSessionFromCalendar(clientId, previous).catch?.(() => {});
   const ids = requests.filter((r) => r.client_id === clientId).map((r) => r.id);
   if (ids.length) { await supabase.from("session_requests").update({ status: "cancelled", decided_at: new Date().toISOString() }).in("id", ids); requests = requests.filter((r) => !ids.includes(r.id)); }
   toNotify.push({ clientId, reason, session: previous });
@@ -360,7 +366,8 @@ export function renderReservas() {
   if (!view || !deps) return;
   if (status === "error") { view.innerHTML = `<div class="panel"><p class="muted">No se pudieron cargar las reservas: ${esc(loadError)}</p><button class="secondary-btn" data-bk-reload>Reintentar</button></div>`; return; }
   const pend = requests.filter((r) => r.status === "pending").length;
-  view.innerHTML = `${fridayAtRiskHtml()}${notifyHtml()}
+  const gcalBanner = deps.calendarNeedsReconnect() ? `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Reconectá Google Calendar</h2><span class="muted">Para que las sesiones que aprobás se guarden solas en el calendario de fotoyvideojanosquinta@gmail.com hace falta darle permiso de edición (una sola vez).</span></div><div class="bk-actions"><button class="primary-btn" data-bk-gcal-connect>Reconectar Google Calendar</button></div></div>` : "";
+  view.innerHTML = `${gcalBanner}${fridayAtRiskHtml()}${notifyHtml()}
   <div class="panel bk-panel"><div class="panel-head"><h2>Pedidos para aprobar ${pend ? `<b class="bk-count">${pend}</b>` : ""}</h2><span class="muted">${cfg().autoConfirm ? "Confirmación automática activada" : "Los clientes eligen; vos aprobás"}</span></div>${pendingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Próximas sesiones</h2><span class="muted">14 días · recordatorio 48 h</span></div>${upcomingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Esperando nuevo turno</h2><span class="muted">Sesiones suspendidas</span></div>${waitingRebookHtml()}</div>
@@ -399,7 +406,8 @@ export function initReservas(dependencies) {
     const d = t.dataset;
     if (d.bkSendLink) { await sendLink(d.bkSendLink); return; }
     if (d.bkCopyLink) { await copyLink(d.bkCopyLink); return; }
-    if (d.bkApprove) { let w = null; try { w = window.open("about:blank", "_blank"); } catch {} await decide(d.bkApprove, true, w); return; }
+    if (d.bkApprove) { await decide(d.bkApprove, true); return; }
+    if (t.hasAttribute("data-bk-gcal-connect")) { deps.connectGoogleCalendar(); return; }
     if (d.bkReject) { if (confirm("¿Rechazar este pedido? El turno queda libre y el cliente puede volver a elegir desde su link.")) await decide(d.bkReject, false); return; }
     if (d.bkRemind) { sendReminder(d.bkRemind); return; }
     if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }

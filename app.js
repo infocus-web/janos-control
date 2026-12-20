@@ -670,6 +670,7 @@ function renderCalendar(){
   const gcalBtn=gcalConnected
     ?`<button class="ghost-btn cal-gcal-connected" id="calGcalRefresh">📅 Sincronizado</button>`
     :`<button class="ghost-btn" id="calGcalConnect">📅 Conectar Google Calendar</button>`;
+  const gcalReconnectBtn=gcalConnected&&gcalNeedsReconnect?`<button class="ghost-btn" id="calGcalConnect" title="Para que las sesiones aprobadas en Books se guarden solas en el calendario">📅 Reconectar Google Calendar (guardar sesiones)</button>`:"";
   const gcalOpenBtn=`<button class="ghost-btn" id="calGcalOpen" type="button">↗ Abrir Google Calendar</button>`;
   view.innerHTML=`
     <div class="rendition-controls">
@@ -679,6 +680,7 @@ function renderCalendar(){
       <button class="ghost-btn" id="calToday">Hoy</button>
       <select id="calendarSalonFilter" aria-label="Filtrar por salón"><option value="">Todos los salones</option>${salons.map(s=>`<option value="${escapeHtml(s)}"${calendarSalonFilter===s?" selected":""}>${escapeHtml(s)}</option>`).join("")}</select>
       ${gcalBtn}
+      ${gcalReconnectBtn}
       ${gcalOpenBtn}
     </div>
     <div class="cal-grid">
@@ -1082,7 +1084,17 @@ let photoSessionReopenDetailId = null;
 function openPhotoSessionForm(clientId, reopenDetailId=null){photoSessionReopenDetailId=reopenDetailId; const client=state.clients.find(item=>item.id===clientId);if(!client)return;const form=document.getElementById("photoSessionForm"),session=client.photoSession||{};form.reset();form.elements.clientId.value=client.id;form.elements.team.value=session.team||"";form.elements.includesFashionProduction.checked=Boolean(session.includesFashionProduction);form.elements.includesMakeupHair.checked=Boolean(session.includesMakeupHair);form.elements.notes.value=session.notes||"";const base=session.date?parseDate(session.date):new Date();sessionPicker={clientId:client.id,y:base.getFullYear(),m:base.getMonth(),date:session.date||"",salon:session.location||"",time:session.time||"",customMode:Boolean(session.location)&&!SESSION_SALONS.includes(session.location),customTimeMode:Boolean(session.time)&&!SESSION_SLOTS.includes(session.time)};renderSessionPicker();document.getElementById("photoSessionDialog").showModal();}
 function calendarDatePart(date,time){return `${date.replaceAll("-","")}T${time.replace(":","")}00`;}
 function addMinutesToTime(date,time,minutes){const value=new Date(`${date}T${time}:00`);value.setMinutes(value.getMinutes()+Number(minutes||90));return {date:`${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,"0")}-${String(value.getDate()).padStart(2,"0")}`,time:`${String(value.getHours()).padStart(2,"0")}:${String(value.getMinutes()).padStart(2,"0")}`};}
-function googleCalendarUrl(client,session){const end=addMinutesToTime(session.date,session.time,90);const optional=[session.includesFashionProduction?"Incluye producción de moda":"",session.includesMakeupHair?"Incluye maquillaje y peinado":""].filter(Boolean);const details=[`Cliente: ${client.clientName||client.honoree}`,`Evento: #${client.code} · ${client.honoree}`,`Fecha del evento: ${dateText(client.eventDate)}`,optional.length?`Opcionales: ${optional.join(" · ")}`:"",session.notes?`Notas: ${session.notes}`:""].filter(Boolean).join("\n");const params=new URLSearchParams({action:"TEMPLATE",text:`#${client.code} Book ${client.honoree} · ${session.location} · ${session.time}`,dates:`${calendarDatePart(session.date,session.time)}/${calendarDatePart(end.date,end.time)}`,details,location:session.location,ctz:"America/Argentina/Buenos_Aires"});return `https://calendar.google.com/calendar/render?${params.toString()}`;}
+// Datos del evento de Calendar de una sesión: los usan el link "Agregar a
+// Calendar" (manual) y el guardado automático al aprobar desde Books.
+function calendarEventData(client,session){const optional=[session.includesFashionProduction?"Incluye producción de moda":"",session.includesMakeupHair?"Incluye maquillaje y peinado":""].filter(Boolean);const details=[`Cliente: ${client.clientName||client.honoree}`,`Evento: #${client.code} · ${client.honoree}`,`Fecha del evento: ${dateText(client.eventDate)}`,optional.length?`Opcionales: ${optional.join(" · ")}`:"",session.notes?`Notas: ${session.notes}`:""].filter(Boolean).join("\n");return {summary:`#${client.code} Book ${client.honoree} · ${session.location} · ${session.time}`,description:details,location:session.location,date:session.date,time:session.time,minutes:90};}
+function googleCalendarUrl(client,session){const ev=calendarEventData(client,session);const end=addMinutesToTime(session.date,session.time,ev.minutes);const params=new URLSearchParams({action:"TEMPLATE",text:ev.summary,dates:`${calendarDatePart(session.date,session.time)}/${calendarDatePart(end.date,end.time)}`,details:ev.description,location:ev.location,ctz:"America/Argentina/Buenos_Aires"});return `https://calendar.google.com/calendar/render?${params.toString()}`;}
+// Guardado automático en el Google Calendar conectado (Edge Function
+// google-calendar-write). key = cliente|fecha|hora: no duplica y permite borrar.
+let gcalNeedsReconnect=false;
+function sessionCalendarKey(clientId,session){return `${clientId}|${session.date}|${session.time}`;}
+async function calendarWrite(payload){try{const{data:{session}}=await supabase.auth.getSession();const res=await fetch(`${supabaseUrl}/functions/v1/google-calendar-write`,{method:"POST",headers:{Authorization:`Bearer ${session?.access_token}`,"Content-Type":"application/json"},body:JSON.stringify(payload)});const data=await res.json().catch(()=>({}));if(data.error==="needs_reconnect"||data.error==="not_connected")gcalNeedsReconnect=true;return data;}catch(err){console.error(err);return {error:"network"};}}
+async function saveSessionToCalendar(clientId){const c=state.clients.find(x=>x.id===clientId);if(!c?.photoSession?.date)return {error:"no_session"};return calendarWrite({action:"create",key:sessionCalendarKey(c.id,c.photoSession),event:calendarEventData(c,c.photoSession)});}
+async function removeSessionFromCalendar(clientId,session){if(!session?.date)return {ok:true};return calendarWrite({action:"delete",key:sessionCalendarKey(clientId,session)});}
 function savePhotoSession(form){const data=Object.fromEntries(new FormData(form)),client=state.clients.find(item=>item.id===data.clientId);if(!client)return false;const session={date:data.date,time:data.time,location:data.location.trim(),team:String(data.team||"").trim(),includesFashionProduction:form.elements.includesFashionProduction.checked,includesMakeupHair:form.elements.includesMakeupHair.checked,notes:String(data.notes||"").trim(),updatedAt:new Date().toISOString()};if(!session.date||!session.time||!session.location){toast("Completá día, hora y lugar de la sesión.");return false;}
   // Google Calendar es de solo lectura para la app (ver README): este botón solo
   // abre un evento NUEVO precargado, no edita ni borra el que ya existía. Si es
@@ -2375,7 +2387,7 @@ initReservas({
   sessionSpeechDateText,sessionSpeechTimeText,sessionPlaceName,sessionMapsUrl,speechMessage,
   sendToGroup:sendGroupText,
   calendarUrl:(clientId)=>{const c=state.clients.find(x=>x.id===clientId);return c?.photoSession?.date?googleCalendarUrl(c,c.photoSession):"";},
-  applySession:applyBookedSession,suspendSession:suspendBookedSession,addHistory:addClientHistory,saveBookingSettings,
+  applySession:applyBookedSession,suspendSession:suspendBookedSession,saveSessionToCalendar,removeSessionFromCalendar,connectGoogleCalendar,calendarNeedsReconnect:()=>gcalNeedsReconnect,addHistory:addClientHistory,saveBookingSettings,
   closeDetail:()=>{const d=document.getElementById("detailDialog");if(d.open)d.close();},
   setView,
 });

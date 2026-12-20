@@ -148,7 +148,9 @@ Deno.serve(async (req) => {
       response_type: "code",
       access_type: "offline",
       prompt: "consent",
-      scope: "https://www.googleapis.com/auth/calendar.readonly",
+      // calendar.events: leer (sesiones de Colegas) y crear/borrar los eventos de
+      // las sesiones confirmadas desde Janos Control (google-calendar-write).
+      scope: "https://www.googleapis.com/auth/calendar.events",
       state,
     });
 
