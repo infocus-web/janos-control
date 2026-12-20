@@ -342,7 +342,7 @@ function loadState(key = storageKey) {
   }
   catch { return initialState(); }
 }
-function saveState() { localStorage.setItem(storageKey, JSON.stringify(state)); render(); scheduleCloudSync(); }
+function saveState() { localStorage.setItem(storageKey, JSON.stringify(state)); render(); scheduleCloudSync(); scheduleCalendarSync(); }
 function storageKeyForUser(user) { return `${STORAGE_KEY}:${user.id}`; }
 function uid() { return crypto.randomUUID(); }
 function escapeHtml(value = "") { return String(value).replace(/[&<>'"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", "'":"&#39;", '"':"&quot;" }[c])); }
@@ -1093,10 +1093,22 @@ function googleCalendarUrl(client,session){const ev=calendarEventData(client,ses
 // Guardado automático en el Google Calendar conectado (Edge Function
 // google-calendar-write). key = cliente|fecha|hora: no duplica y permite borrar.
 let gcalNeedsReconnect=false;
-function sessionCalendarKey(clientId,session){return `${clientId}|${session.date}|${session.time}`;}
+// Sincronización con Google Calendar (los colegas se guían por ese calendario):
+// TODO cambio de una sesión en Janos Control se refleja ahí. Una sesión por
+// cliente → key "client:<id>". lastCal guarda lo último que se mandó de cada
+// cliente; en cada guardado (saveState) se comparan y se manda solo lo que
+// cambió: upsert (crea o actualiza) o delete (sesión quitada / cliente borrado).
+function sessionCalendarKey(clientId){return `client:${clientId}`;}
+let lastCal=new Map(),calPrimed=false,calTimer=null,calRunning=false,calWarned=false;
+function calSig(c){const s=c?.photoSession;return s?.date&&s?.time?JSON.stringify(calendarEventData(c,s)):"";}
+// Al cargar los datos: se toma como punto de partida, sin mandar nada.
+function primeCalendarSync(){lastCal=new Map(state.clients.map(c=>[c.id,calSig(c)]));calPrimed=true;}
 async function calendarWrite(payload){try{const{data:{session}}=await supabase.auth.getSession();const res=await fetch(`${supabaseUrl}/functions/v1/google-calendar-write`,{method:"POST",headers:{Authorization:`Bearer ${session?.access_token}`,"Content-Type":"application/json"},body:JSON.stringify(payload)});const data=await res.json().catch(()=>({}));if(data.error==="needs_reconnect"||data.error==="not_connected")gcalNeedsReconnect=true;return data;}catch(err){console.error(err);return {error:"network"};}}
-async function saveSessionToCalendar(clientId){const c=state.clients.find(x=>x.id===clientId);if(!c?.photoSession?.date)return {error:"no_session"};return calendarWrite({action:"create",key:sessionCalendarKey(c.id,c.photoSession),event:calendarEventData(c,c.photoSession)});}
-async function removeSessionFromCalendar(clientId,session){if(!session?.date)return {ok:true};return calendarWrite({action:"delete",key:sessionCalendarKey(clientId,session)});}
+async function pushClientCalendar(clientId){const c=state.clients.find(x=>x.id===clientId);const sig=calSig(c);const prev=lastCal.get(clientId)??"";lastCal.set(clientId,sig);const r=sig?await calendarWrite({action:"upsert",key:sessionCalendarKey(clientId),event:calendarEventData(c,c.photoSession)}):await calendarWrite({action:"delete",key:sessionCalendarKey(clientId)});if(!r?.ok)lastCal.set(clientId,prev);return r;}
+function scheduleCalendarSync(){if(!calPrimed||!currentUser)return;clearTimeout(calTimer);calTimer=setTimeout(runCalendarSync,1500);}
+async function runCalendarSync(){if(calRunning){scheduleCalendarSync();return;}calRunning=true;let failed=0;try{const ids=new Set(state.clients.map(c=>c.id));for(const id of new Set([...ids,...lastCal.keys()])){const c=state.clients.find(x=>x.id===id);const sig=c?calSig(c):"";if(sig===(lastCal.get(id)??""))continue;if(!c){const r=await calendarWrite({action:"delete",key:sessionCalendarKey(id)});if(r?.ok)lastCal.delete(id);else failed++;continue;}const r=await pushClientCalendar(id);if(!r?.ok)failed++;}}finally{calRunning=false;}if(failed&&!calWarned){calWarned=true;toast(gcalNeedsReconnect?"No se pudo actualizar Google Calendar: reconectalo en Books":"No se pudo actualizar Google Calendar. Se reintenta en el próximo cambio.",5000);}if(!failed)calWarned=false;}
+async function saveSessionToCalendar(clientId){return pushClientCalendar(clientId);}
+async function removeSessionFromCalendar(clientId){return pushClientCalendar(clientId);}
 function savePhotoSession(form){const data=Object.fromEntries(new FormData(form)),client=state.clients.find(item=>item.id===data.clientId);if(!client)return false;const session={date:data.date,time:data.time,location:data.location.trim(),team:String(data.team||"").trim(),includesFashionProduction:form.elements.includesFashionProduction.checked,includesMakeupHair:form.elements.includesMakeupHair.checked,notes:String(data.notes||"").trim(),updatedAt:new Date().toISOString()};if(!session.date||!session.time||!session.location){toast("Completá día, hora y lugar de la sesión.");return false;}
   // Google Calendar: se guarda solo (google-calendar-write). Si es un cambio de
   // día/hora/lugar, se borra el evento anterior y se crea el nuevo.
@@ -1108,10 +1120,9 @@ function savePhotoSession(form){const data=Object.fromEntries(new FormData(form)
 // Guarda la sesión en Google Calendar después de guardarla en la ficha.
 async function syncSessionCalendar(clientId,previous,session,isReschedule){
   const moda=session.includesFashionProduction?" (y adicional de Moda agregado a rendir)":"";
-  if(isReschedule||(previous?.date&&previous.date===session.date&&previous.time===session.time))await removeSessionFromCalendar(clientId,previous);
-  const r=await saveSessionToCalendar(clientId);
-  if(r?.ok){addClientHistory(clientId,{type:"gcal_opened",text:isReschedule?"Sesión cambiada: Google Calendar actualizado (se borró el evento anterior)":"Sesión guardada automáticamente en Google Calendar",sessionDate:session.date,sessionTime:session.time,location:session.location});toast(`Sesión guardada${moda}${isReschedule?" · Google Calendar actualizado":" · guardada en Google Calendar"}`);}
-  else toast(`Sesión guardada${moda}, pero no se pudo guardar en Google Calendar${r?.error==="needs_reconnect"||r?.error==="not_connected"?" (reconectalo en Books)":""}: usá "Agregar a Calendar".`,5000);
+  const r=await pushClientCalendar(clientId);
+  if(r?.ok){addClientHistory(clientId,{type:"gcal_opened",text:isReschedule?"Sesión cambiada: Google Calendar actualizado":"Sesión guardada automáticamente en Google Calendar",sessionDate:session.date,sessionTime:session.time,location:session.location});toast(`Sesión guardada${moda} · ${isReschedule||r.updated?"Google Calendar actualizado":"guardada en Google Calendar"}`);}
+  else toast(`Sesión guardada${moda}, pero no se pudo guardar en Google Calendar${r?.error==="needs_reconnect"||r?.error==="not_connected"?" (reconectalo en Books)":""}: se reintenta en el próximo cambio.`,5000);
   render();
 }
 // ── Puentes para reservas.js (Books) ─────────────────────────────────────
@@ -1961,7 +1972,9 @@ document.addEventListener("click", e => {
   const sendEmail=e.target.closest("[data-send-email]");if(sendEmail)sendDriveEmail(sendEmail.dataset.sendEmail);
   const calcViatico=e.target.closest("[data-calc-viatico]");if(calcViatico){const [clientId,taskId]=calcViatico.dataset.calcViatico.split("|");calculateSansSouciViatico(clientId,taskId,calcViatico);}
   const photoSession=e.target.closest("[data-photo-session]");if(photoSession){const detail=document.getElementById("detailDialog");const wasDetailOpen=detail.open;if(wasDetailOpen)detail.close();openPhotoSessionForm(photoSession.dataset.photoSession, wasDetailOpen?photoSession.dataset.photoSession:null);}
-  const cancelSession=e.target.closest("[data-cancel-session]");if(cancelSession&&confirm("¿Quitar la sesión de fotos agendada?")){const c=state.clients.find(x=>x.id===cancelSession.dataset.cancelSession);if(c){c.photoSession=null;const _ct=c.tasks.find(t=>t.key==="coordinateSession");if(_ct&&_ct.status==="done"){_ct.status="pending";_ct.completedAt="";}c.history=c.history||[];c.history.push({date:new Date().toISOString(),text:"Sesión de fotos cancelada",type:"photo_session_cancel"});saveState();openClientDetail(c.id);toast("Sesión de fotos quitada");}}
+  const cancelSession=e.target.closest("[data-cancel-session]");if(cancelSession&&confirm("¿Quitar la sesión de fotos agendada?")){const c=state.clients.find(x=>x.id===cancelSession.dataset.cancelSession);if(c){const _prevSession=c.photoSession;c.photoSession=null;const _ct=c.tasks.find(t=>t.key==="coordinateSession");if(_ct&&_ct.status==="done"){_ct.status="pending";_ct.completedAt="";}c.history=c.history||[];c.history.push({date:new Date().toISOString(),text:"Sesión de fotos cancelada",type:"photo_session_cancel"});saveState();openClientDetail(c.id);
+    // También se borra de Google Calendar (si la había guardado Janos Control).
+    removeSessionFromCalendar(c.id).then(r=>toast(r?.ok?(r.deleted?"Sesión de fotos quitada y borrada de Google Calendar":"Sesión de fotos quitada (no estaba guardada en Google Calendar por la app)"):"Sesión quitada, pero no se pudo borrar de Google Calendar: se reintenta en el próximo cambio",4000));}}
   if(e.target.closest("[data-session-cal-prev]")){sessionPicker.m--;if(sessionPicker.m<0){sessionPicker.m=11;sessionPicker.y--;}renderSessionPicker();return;}
   if(e.target.closest("[data-session-cal-next]")){sessionPicker.m++;if(sessionPicker.m>11){sessionPicker.m=0;sessionPicker.y++;}renderSessionPicker();return;}
   const sessionDay=e.target.closest("[data-session-day]");if(sessionDay){const nd=sessionDay.dataset.sessionDay;if(sessionPicker.date!==nd){sessionPicker.salon="";sessionPicker.time="";sessionPicker.customMode=false;sessionPicker.customTimeMode=false;}sessionPicker.date=nd;renderSessionPicker();return;}
@@ -2328,6 +2341,9 @@ async function startApplication(session){
       remoteSnapshotAt=await latestUpdatePromise;
     }catch(error){console.error(error);setSyncStatus("Modo local · sin conexión");}}
   else{storageKey=STORAGE_KEY;state=loadState(storageKey);}
+  // Punto de partida de la sincronización con Google Calendar (no manda nada:
+  // solo registra cómo están las sesiones al abrir la app).
+  primeCalendarSync();
   const metadata = currentUser?.user_metadata || {};
   setBootStatus("Preparando tu panel…");
   document.getElementById("signedInUser").textContent=accessProfile.display_name||metadata.full_name||currentUser?.email||"Modo local";

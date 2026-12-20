@@ -364,7 +364,7 @@ async function suspend(clientId, reason) {
   const previous = { ...c.photoSession };
   deps.suspendSession(clientId, reason);
   // Si la sesión se había guardado sola en Google Calendar, se borra de ahí.
-  deps.removeSessionFromCalendar(clientId, previous).catch?.(() => {});
+  deps.removeSessionFromCalendar(clientId).catch?.(() => {});
   const ids = requests.filter((r) => r.client_id === clientId).map((r) => r.id);
   if (ids.length) { await supabase.from("session_requests").update({ status: "cancelled", decided_at: new Date().toISOString() }).in("id", ids); requests = requests.filter((r) => !ids.includes(r.id)); }
   toNotify.push({ clientId, reason, session: previous });

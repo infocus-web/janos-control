@@ -7,6 +7,9 @@
 //      → crea el evento. Si ya existe uno con la misma key, no lo duplica.
 //  { action: "delete", key }  → borra los eventos con esa key (sesión suspendida).
 //  { action: "check" } → dice si la conexión permite escribir (no crea nada).
+//  { action: "upsert", key, event } → si ya hay evento con esa key lo actualiza
+//      (fecha, hora, título, lugar, descripción); si no, lo crea. Es lo que usa
+//      la app para reflejar cualquier cambio de la sesión.
 // key: identifica la sesión (clientId|fecha|hora); va en extendedProperties
 // privadas del evento, así nunca se toca un evento cargado a mano.
 //
@@ -89,27 +92,31 @@ serve(async (req) => {
       return json({ ok: true, deleted: existing.items.length });
     }
 
-    if (body.action === "create") {
-      if (existing.items.length) return json({ ok: true, id: existing.items[0].id, link: existing.items[0].htmlLink || "", already: true });
+    if (body.action === "create" || body.action === "upsert") {
+      if (body.action === "create" && existing.items.length) return json({ ok: true, id: existing.items[0].id, link: existing.items[0].htmlLink || "", already: true });
       const e = body.event || {};
       if (!isDate(e.date) || !isTime(e.time)) return json({ error: "bad_request" }, 400);
       const minutes = Math.max(15, Math.min(600, Number(e.minutes) || 180));
-      const r = await fetch(CAL, {
-        method: "POST",
+      const payload = JSON.stringify({
+        summary: clip(e.summary, 300),
+        description: clip(e.description, 4000),
+        location: clip(e.location, 300),
+        start: { dateTime: `${e.date}T${e.time}:00`, timeZone: TZ },
+        end: { dateTime: addMinutes(e.date, e.time, minutes), timeZone: TZ },
+        extendedProperties: { private: { janosKey: key, janosSource: "janos-control" } },
+      });
+      const [first, ...extra] = existing.items;
+      // Duplicados viejos con la misma key: quedan uno solo.
+      for (const ev of extra) await fetch(`${CAL}/${encodeURIComponent(ev.id)}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+      const r = await fetch(first ? `${CAL}/${encodeURIComponent(first.id)}` : CAL, {
+        method: first ? "PATCH" : "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          summary: clip(e.summary, 300),
-          description: clip(e.description, 4000),
-          location: clip(e.location, 300),
-          start: { dateTime: `${e.date}T${e.time}:00`, timeZone: TZ },
-          end: { dateTime: addMinutes(e.date, e.time, minutes), timeZone: TZ },
-          extendedProperties: { private: { janosKey: key, janosSource: "janos-control" } },
-        }),
+        body: payload,
       });
       const d = await r.json().catch(() => ({}));
       if (r.status === 401 || r.status === 403) return json({ error: "needs_reconnect" });
       if (!r.ok) return json({ error: d.error?.message || "calendar_error" });
-      return json({ ok: true, id: d.id, link: d.htmlLink || "" });
+      return json({ ok: true, id: d.id, link: d.htmlLink || "", updated: Boolean(first) });
     }
 
     return json({ error: "bad_request" }, 400);
