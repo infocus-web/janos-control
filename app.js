@@ -671,7 +671,9 @@ function renderCalendar(){
     ?`<button class="ghost-btn cal-gcal-connected" id="calGcalRefresh">📅 Sincronizado</button>`
     :`<button class="ghost-btn" id="calGcalConnect">📅 Conectar Google Calendar</button>`;
   const gcalReconnectBtn=gcalConnected&&gcalNeedsReconnect?`<button class="ghost-btn" id="calGcalConnect" title="Para que las sesiones aprobadas en Books se guarden solas en el calendario">📅 Reconectar Google Calendar (guardar sesiones)</button>`:"";
-  const gcalOpenBtn=`<button class="ghost-btn" id="calGcalOpen" type="button">↗ Abrir Google Calendar</button>`;
+  // Link común (pestaña nueva siempre): con window.open y nombre fijo se cargaba
+// en la pestaña "janosExternal" ya abierta atrás y parecía que no hacía nada.
+  const gcalOpenBtn=`<a class="ghost-btn bk-link" id="calGcalOpen" href="https://calendar.google.com/calendar/u/0/r?authuser=fotoyvideojanosquinta%40gmail.com" target="_blank" rel="noopener noreferrer">↗ Abrir Google Calendar</a>`;
   view.innerHTML=`
     <div class="rendition-controls">
       <button class="ghost-btn" id="calPrev">‹ Mes anterior</button>
@@ -1932,7 +1934,6 @@ document.addEventListener("click", e => {
   }
   if(e.target.id==="reloadForConflict"){forceRetrySync();return;}
   if(e.target.id==="calGcalConnect"){connectGoogleCalendar();return;}
-  if(e.target.id==="calGcalOpen"){window.open("https://calendar.google.com","janosExternal","noopener,noreferrer");return;}
   if(e.target.id==="calGcalRefresh"){gcalEvents=[];fetchGcalEvents(calendarMonth);return;}
   if(e.target.id==="calPrev"){calendarMonth=shiftMonth(calendarMonth,-1);fetchGcalEvents(calendarMonth);renderCalendar();return;}
   if(e.target.id==="calNext"){calendarMonth=shiftMonth(calendarMonth,1);fetchGcalEvents(calendarMonth);renderCalendar();return;}

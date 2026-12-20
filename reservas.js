@@ -374,7 +374,8 @@ export function renderReservas() {
   <details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Bloquear fechas</h2><span class="collapse-icon">▶</span></summary><div class="panel-body">${blockedHtml()}</div></details>
   <details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Suspender un día completo</h2><span class="collapse-icon">▶</span></summary><div class="panel-body">${dayHtml()}</div></details>
   ${settingsHtml()}
-  <p class="muted bk-foot">Disponibilidad de salones (VANTIS): ${availabilityRows.length ? `actualizada ${esc(lastUpdate())}` : "todavía sin datos"}.</p>`;
+  <p class="muted bk-foot">Disponibilidad de salones (VANTIS): ${availabilityRows.length ? `actualizada ${esc(lastUpdate())}` : "todavía sin datos"}.</p>
+  <p class="muted bk-foot">Las sesiones que aprobás se guardan solas en Google Calendar (fotoyvideojanosquinta@gmail.com). <button class="ghost-btn" data-bk-gcal-connect>Conectar / reconectar Google Calendar</button></p>`;
 }
 
 // Panel en la ficha del cliente.
