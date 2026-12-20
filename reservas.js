@@ -406,8 +406,8 @@ function pendingHtml() {
   }).join("");
 }
 function upcomingHtml() {
-  const list = upcomingSessions(14);
-  if (!list.length) return `<p class="muted">No hay sesiones en los próximos 14 días.</p>`;
+  const list = upcomingSessions(400);
+  if (!list.length) return `<p class="muted">No hay sesiones confirmadas por delante.</p>`;
   const soon = addDays(todayIso(), 2);
   return list.map((c) => {
     const s = c.photoSession; const due = s.date <= soon;
@@ -498,7 +498,7 @@ export function renderReservas() {
   const gcalBanner = deps.calendarNeedsReconnect() ? `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Reconectá Google Calendar</h2><span class="muted">Para que las sesiones que aprobás se guarden solas en el calendario de fotoyvideojanosquinta@gmail.com hace falta darle permiso de edición (una sola vez).</span></div><div class="bk-actions"><button class="primary-btn" data-bk-gcal-connect>Reconectar Google Calendar</button></div></div>` : "";
   view.innerHTML = `${gcalBanner}${fridayAtRiskHtml()}${notifyHtml()}
   <div class="panel bk-panel"><div class="panel-head"><h2>Pedidos para aprobar ${pend ? `<b class="bk-count">${pend}</b>` : ""}</h2><span class="muted">${cfg().autoConfirm ? "Confirmación automática activada" : "Los clientes solicitan; vos aprobás"} · se actualiza solo <button class="ghost-btn" data-bk-refresh title="Buscar pedidos nuevos ahora">↻ Actualizar</button></span></div>${pendingHtml()}</div>
-  <div class="panel bk-panel"><div class="panel-head"><h2>Próximas sesiones</h2><span class="muted">14 días · recordatorio 48 h</span></div>${upcomingHtml()}</div>
+  <div class="panel bk-panel"><div class="panel-head"><h2>Próximas sesiones</h2><span class="muted">Todas las confirmadas · recordatorio 48 h antes</span></div>${upcomingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Esperando nuevo turno</h2><span class="muted">Sesiones suspendidas</span></div>${waitingRebookHtml()}</div>
   <details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Bloquear fechas</h2><span class="collapse-icon">▶</span></summary><div class="panel-body">${blockedHtml()}</div></details>
   <details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Suspender un día completo</h2><span class="collapse-icon">▶</span></summary><div class="panel-body">${dayHtml()}</div></details>
