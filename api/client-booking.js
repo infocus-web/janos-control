@@ -158,7 +158,7 @@ export default async function handler(req, res) {
     const pending = lastReq?.status === "pending" ? { date: lastReq.session_date, time: lastReq.session_time, salon: lastReq.salon, status: "pending", conditional: isConditionalDay(lastReq.session_date), custom: isCustomPlace(lastReq.salon),
       travel: lastReq.travel_km != null ? { km: Number(lastReq.travel_km), extraKm: Number(lastReq.travel_extra_km || 0), amount: Number(lastReq.travel_amount || 0) } : null } : null;
     // Suspendida = lo último que pasó con la sesión fue una suspensión (y no hay otra agendada).
-    const lastSessionEvent = [...(client.history || [])].reverse().find((h) => h?.type === "photo_session" || h?.type === "photo_session_suspended");
+    const lastSessionEvent = [...(client.history || [])].reverse().find((h) => h?.type === "photo_session" || h?.type === "photo_session_suspended" || h?.type === "rebook_dismissed");
     const suspended = !session && lastSessionEvent?.type === "photo_session_suspended";
     // La última solicitud fue rechazada por Pablo: el link se libera para pedir otra.
     const rejected = !session && !pending && lastReq?.status === "rejected" ? { date: lastReq.session_date, time: lastReq.session_time, salon: lastReq.salon, custom: isCustomPlace(lastReq.salon) } : null;

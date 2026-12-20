@@ -426,9 +426,9 @@ function notifyHtml() {
   return `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Avisar a estos clientes</h2><span class="muted">Suspendidas · el mensaje lleva el link para elegir otro turno</span></div>${toNotify.map((x) => { const c = clientById(x.clientId); return c ? `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong><br><span class="muted">${esc(x.reason)}</span></div><div class="bk-actions"><button class="primary-btn" data-bk-notify="${c.id}">Avisar en el grupo</button></div></div>` : ""; }).join("")}</div>`;
 }
 function waitingRebookHtml() {
-  const list = deps.getClients().filter((c) => !c.photoSession?.date && !pendingRequestFor(c.id) && (() => { const h = [...(c.history || [])].reverse().find((x) => x.type === "photo_session" || x.type === "photo_session_suspended"); return h?.type === "photo_session_suspended"; })() && c.eventDate >= todayIso());
+  const list = deps.getClients().filter((c) => !c.photoSession?.date && !pendingRequestFor(c.id) && (() => { const h = [...(c.history || [])].reverse().find((x) => x.type === "photo_session" || x.type === "photo_session_suspended" || x.type === "rebook_dismissed"); return h?.type === "photo_session_suspended"; })() && c.eventDate >= todayIso());
   if (!list.length) return `<p class="muted">Nadie esperando nuevo turno.</p>`;
-  return list.map((c) => `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)} · evento ${esc(deps.dateText(c.eventDate))}</span></div><div class="bk-actions"><button class="ghost-btn" data-bk-send-link="${c.id}">Reenviar link</button></div></div>`).join("");
+  return list.map((c) => `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)} · evento ${esc(deps.dateText(c.eventDate))}</span></div><div class="bk-actions"><button class="ghost-btn" data-bk-send-link="${c.id}">Reenviar link</button><button class="ghost-btn" data-bk-dismiss-wait="${c.id}" title="Sacarlo de esta lista (por ejemplo, si fue una prueba o ya lo arreglaste por otro lado)">Quitar de la lista</button></div></div>`).join("");
 }
 // ── Viernes condicionales: si VANTIS marca un evento ese día en el salón,
 // la sesión hay que reprogramarla (norma de Pablo).
@@ -543,6 +543,12 @@ export function initReservas(dependencies) {
     if (t.hasAttribute("data-bk-gcal-connect")) { deps.connectGoogleCalendar(); return; }
     if (d.bkReject) { openReject(d.bkReject); return; }
     if (d.bkRemind) { sendReminder(d.bkRemind); return; }
+    if (d.bkDismissWait) {
+      const c = clientById(d.bkDismissWait); if (!c) return;
+      if (!confirm(`¿Quitar a ${c.honoree} de "Esperando nuevo turno"? No se le avisa nada al cliente.`)) return;
+      deps.addHistory(c.id, { type: "rebook_dismissed", text: "Quitado de \"Esperando nuevo turno\" (sin reprogramar)" });
+      deps.toast("Quitado de la lista"); deps.render(); return;
+    }
     if (d.bkChange) { deps.openSessionForm(d.bkChange); return; }
     if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }
     if (d.bkSuspendEvent) { await suspend(d.bkSuspendEvent, SUSPEND_REASONS[0]); deps.render(); return; }
