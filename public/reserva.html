@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#0f0a18">
-<title>Reservá tu book · Jano's</title>
+<title>Solicitá el turno de tu book · Jano's</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" defer></script>
 <style>
@@ -121,19 +121,20 @@
 
   function header() {
     const c = data.client;
-    return `<p class="eyebrow">Jano's · Fotografía</p><h1>¡Hola${c.name ? " " + esc(c.name) : ""}! Reservá tu book</h1>
+    return `<p class="eyebrow">Jano's · Fotografía</p><h1>¡Hola${c.name ? " " + esc(c.name) : ""}! Solicitá el turno de tu book</h1>
       <p class="muted">${esc([c.type, c.honoree].filter(Boolean).join(" de "))}${c.eventDate ? ` · evento el ${esc(longDate(c.eventDate))}` : ""}</p>`;
   }
 
   function statusCard() {
     if (done) {
-      return `<section class="card status" aria-live="polite"><h2>${done.status === "accepted" ? "¡Listo, tu book quedó reservado!" : "¡Recibimos tu pedido!"}</h2>
+      return `<section class="card status" aria-live="polite"><h2>${done.status === "accepted" ? "¡Listo, tu book quedó reservado!" : "¡Recibimos tu solicitud!"}</h2>
         <p class="summary"><strong>${esc(when(done))}</strong></p>${condNote(done)}${done.travel !== undefined ? travelHtml(done.travel) : ""}${done.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}
-        <p class="muted">${done.status === "accepted" ? "Te escribimos por WhatsApp con la ubicación." : "Lo revisamos y te confirmamos por WhatsApp. Hasta que te confirmemos, el turno queda apartado para vos."}</p>
+        <p class="muted">${done.status === "accepted" ? "Te escribimos por WhatsApp con la ubicación." : "Todavía no es una reserva: la revisamos y te confirmamos por WhatsApp. Si esa fecha no se puede, te proponemos otras opciones."}</p>
         <p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
     }
-    if (data.pending) return `<section class="card status"><h2>Tenés un pedido esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p>${condNote(data.pending)}${data.pending.travel ? travelHtml(data.pending.travel) : ""}${data.pending.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}<p class="muted">Te confirmamos por WhatsApp. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
+    if (data.pending) return `<section class="card status"><h2>Tenés una solicitud esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p>${condNote(data.pending)}${data.pending.travel ? travelHtml(data.pending.travel) : ""}${data.pending.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}<p class="muted">Te confirmamos por WhatsApp. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
     if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p>${condNote(data.session)}${data.session.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}<p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp con al menos 48 horas de anticipación.</p></section>`;
+    if (data.rejected && !data.suspended) return `<section class="card status"><h2>No pudimos confirmar tu solicitud</h2><p class="summary"><strong>${esc(when(data.rejected))}</strong></p><p class="muted">Perdón. Te escribimos por WhatsApp con otras opciones. Elegí otra fecha abajo y solicitala de nuevo.</p></section>`;
     if (data.suspended) return `<section class="card status"><h2>Tuvimos que reprogramar tu book</h2><p class="muted">Perdón por el cambio. Elegí un nuevo turno abajo, sin costo.</p></section>`;
     return "";
   }
@@ -162,8 +163,8 @@
         <label class="check"><input type="checkbox" id="placeOk" ${pick.placeOk ? "checked" : ""}> <span>Entiendo que la elección y la reserva del lugar quedan a mi cargo.</span></label></div>` : ""}</div>` : ""}
       ${pick.salon && slots.length ? `<div class="step"><p class="step-title" id="t-time">3. Horario</p><div class="slots" role="group" aria-labelledby="t-time">${slots.map((t) => `<button type="button" class="chip${pick.time === t ? " sel" : ""}" data-time="${t}" aria-pressed="${pick.time === t}"><b>${t}</b><small>3 h</small></button>`).join("")}</div></div>` : ""}
       ${pick.date && pick.salon && pick.time ? `<p class="summary step" id="pickSummary">Elegiste: <strong>${esc(when(pick))}</strong></p>` : ""}
-      ${!accepted ? `<p class="muted step">Para reservar, primero aceptá las normas de arriba.</p>` : ""}
-      <button type="button" class="btn" data-book ${ready() && !busy ? "" : "disabled"}>${busy ? "Reservando…" : (data.autoConfirm ? "Reservar este turno" : "Pedir este turno")}</button>
+      ${!accepted ? `<p class="muted step">Para solicitar, primero aceptá las normas de arriba.</p>` : ""}
+      <button type="button" class="btn" data-book ${ready() && !busy ? "" : "disabled"}>${busy ? "Enviando…" : (data.autoConfirm ? "Reservar este turno" : "Solicitar este turno")}</button>
       <p class="msg err" id="err" role="alert"></p></section>`;
   }
 
@@ -171,8 +172,8 @@
     if (!data) return;
     const locked = done || data.canBook === false;
     app.innerHTML = `${header()}${statusCard()}${locked ? "" : `<section class="card"><h2>Antes de elegir, leé esto</h2><p class="rules">${esc(data.rules)}</p>
-      <label class="check"><input type="checkbox" id="acc" ${accepted ? "checked" : ""}> <span>Leí y acepto las normas de reserva y reprogramación.</span></label>
-      <p class="muted">Podés reservar un solo turno. Elegí bien: para cambiarlo después hay que escribirnos.</p></section>${pickerCard()}`}`;
+      <label class="check"><input type="checkbox" id="acc" ${accepted ? "checked" : ""}> <span>Leí y acepto las normas de solicitud y reprogramación.</span></label>
+      <p class="muted">Podés solicitar un solo turno por vez. Queda sujeto a nuestra confirmación.</p></section>${pickerCard()}`}`;
     if (errText) { const e = document.getElementById("err"); if (e) e.textContent = errText; }
     mountMap();
   }
@@ -213,7 +214,7 @@
     pick.quoting = false; render();
   }
 
-  function fatal(text) { app.innerHTML = `<p class="eyebrow">Jano's · Fotografía</p><h1>Reservá tu book</h1><p class="msg err" role="alert">${esc(text)}</p>`; }
+  function fatal(text) { app.innerHTML = `<p class="eyebrow">Jano's · Fotografía</p><h1>Solicitá el turno de tu book</h1><p class="msg err" role="alert">${esc(text)}</p>`; }
 
   async function load() {
     if (!token) return fatal("Este link no es válido. Pedí uno nuevo por WhatsApp.");

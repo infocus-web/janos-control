@@ -160,6 +160,8 @@ export default async function handler(req, res) {
     // Suspendida = lo último que pasó con la sesión fue una suspensión (y no hay otra agendada).
     const lastSessionEvent = [...(client.history || [])].reverse().find((h) => h?.type === "photo_session" || h?.type === "photo_session_suspended");
     const suspended = !session && lastSessionEvent?.type === "photo_session_suspended";
+    // La última solicitud fue rechazada por Pablo: el link se libera para pedir otra.
+    const rejected = !session && !pending && lastReq?.status === "rejected" ? { date: lastReq.session_date, time: lastReq.session_time, salon: lastReq.salon, custom: isCustomPlace(lastReq.salon) } : null;
 
     if (body.action === "data") {
       const ctx = await context(admin, link, client);
@@ -182,7 +184,7 @@ export default async function handler(req, res) {
         partyCoords: SALON_COORDS[client.salon] || "",
         salonTravel,
         autoConfirm: ctx.cfg.autoConfirm,
-        session, pending, suspended, canBook: !session && !pending,
+        session, pending, suspended, rejected, canBook: !session && !pending,
         days, slots: SESSION_SLOTS, updatedAt,
       });
     }

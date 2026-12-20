@@ -13,7 +13,7 @@
 // y Pablo lo envía.
 // ─────────────────────────────────────────────────────────────────────────
 import { cloudEnabled, supabase } from "./cloud.js";
-import { CONDITIONAL_TEXT, REASON_TEXT, SESSION_SALONS, addDays, bookingSettings, indexAvailability, isConditionalDay, slotStatus } from "./booking-core.js";
+import { CONDITIONAL_TEXT, REASON_TEXT, SESSION_SALONS, SESSION_SLOTS, addDays, bookingSettings, indexAvailability, isBookableWeekday, isConditionalDay, isHoliday, slotStatus } from "./booking-core.js";
 
 // Una sesión en "Otro lugar" (no es un salón de Jano's) no es un book: suele
 // ser el turno del Civil. Los mensajes la nombran según lo que es.
@@ -53,8 +53,16 @@ const SUSPEND_REASONS = [
   "por un problema en el salón",
 ];
 
+const REJECT_REASONS = [
+  "ese día ya estamos en otro salón",
+  "ese día no tenemos lugar en ese salón",
+  "ese horario ya no está disponible",
+  "surgió un evento en el salón",
+];
+
 export const DEFAULT_BOOKING_MESSAGES = {
-  link: "¡Hola chicos! Para {sesion} ya pueden elegir día, salón y horario desde este link:\n{link}\n\nAhí también están las normas de reserva. Cualquier duda, nos escriben por acá.",
+  link: "¡Hola chicos! 📸 Llegó el momento de organizar {sesion}. Desde este link pueden solicitar el día, el lugar y el horario que prefieran:\n{link}\n\n📅 Días: de lunes a jueves (los viernes también se pueden pedir, pero quedan sujetos a que no se sume un evento en el salón).\n📍 Lugar: uno de nuestros salones o un lugar que elijan ustedes (una plaza, un parque, su casa), con la dirección o marcándolo en el mapa.\n🚗 Tienen 40 km de traslado bonificados (20 de ida y 20 de vuelta) desde el salón de la fiesta. Si el lugar queda más lejos, el link les calcula el viático al momento.\n\nLa solicitud no es una reserva: la revisamos y les confirmamos por acá. Si esa fecha no se puede, les proponemos otras opciones. ¡Cualquier duda nos escriben!",
+  reject: "¡Hola chicos! Revisamos la solicitud para {sesion} del {dia_pedido} y no la podemos confirmar: {motivo}. Perdón por el cambio.\n\n{opciones}Pueden solicitar otra fecha desde el mismo link:\n{link}",
   reminder: "¡Hola chicos! Les recordamos que {cuando} es {sesion}, a las {hora}, en {lugar}. Nosotros vamos a estar unos 30 minutos antes.\n📍 {mapa}\n\n¡Nos vemos!",
   suspend: "¡Hola chicos! Les escribimos porque tuvimos que suspender {sesion} del {dia} en {lugar}: {motivo}. Perdón por el cambio.\n\nPueden elegir un nuevo turno, sin costo, desde este link:\n{link}",
 };
@@ -183,7 +191,7 @@ async function copyLink(clientId) {
 // ── Aprobar / rechazar ──────────────────────────────────────────────────
 // Al aprobar, la sesión se guarda sola en el Google Calendar conectado
 // (Edge Function google-calendar-write). Si falla, queda el botón manual.
-async function decide(requestId, accept) {
+async function decide(requestId, accept, opts = {}) {
   const r = requests.find((x) => x.id === requestId); if (!r) return;
   const c = clientById(r.client_id);
   if (accept) {
@@ -207,11 +215,105 @@ async function decide(requestId, accept) {
       : "Aprobada. No se pudo guardar en Google Calendar: usá \"Agregar a Calendar\" en Próximas sesiones.");
   } else if (c) {
     deps.addHistory(c.id, { type: "booking_rejected", text: `Pedido de book rechazado (${r.session_date} ${r.session_time} · ${r.salon})` });
-    deps.toast("Pedido rechazado. El cliente ya puede elegir otro turno desde el mismo link: avisale por el grupo.");
+    if (!opts.quiet) deps.toast("Pedido rechazado. El cliente ya puede elegir otro turno desde el mismo link: avisale por el grupo.");
   }
   requests = requests.filter((x) => x.status === "pending" || x.status === "accepted");
   deps.render();
 }
+
+// ── Rechazar con propuesta de otras fechas (ventana) ───────────────────
+// Al rechazar se abre una ventana con el calendario de los próximos días:
+// salones y horarios libres (VANTIS + nuestras sesiones). Si ese día ya
+// tenemos una sesión, solo se ofrece ese salón (no nos trasladamos el mismo
+// día) y se marca "Ya estamos en …". Lo elegido va al mensaje para el grupo.
+let rejectState = null; // { requestId, picks: [{date,salon,time}], onlyOurs, days }
+const MAX_PICKS = 4;
+function rejectDialog() {
+  let dlg = document.getElementById("bkRejectDialog");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "bkRejectDialog"; dlg.className = "modal bk-reject"; document.body.appendChild(dlg); dlg.addEventListener("close", () => { rejectState = null; }); }
+  return dlg;
+}
+function salonsForClient(c) { return (c?.addons || []).includes("sansSouci") ? SESSION_SALONS : SESSION_SALONS.filter((x) => x !== "Sans Souci"); }
+function rejectOptions(r) {
+  const c = clientById(r.client_id); const taken = takenSessions(r.client_id).filter((x) => !(x.date === r.session_date && x.time === r.session_time && x.salon === r.salon));
+  const start = addDays(todayIso(), Math.max(1, cfg().minNoticeDays));
+  const limit = c?.eventDate ? addDays(c.eventDate, -1) : addDays(start, 45);
+  const days = [];
+  for (let d = start; d <= limit && days.length < 30; d = addDays(d, 1)) {
+    if (isHoliday(d) || !isBookableWeekday(d)) continue;
+    const ours = [...new Set(taken.filter((x) => x.date === d && x.salon).map((x) => x.salon))];
+    const options = salonsForClient(c).map((salon) => ({ salon, slots: SESSION_SLOTS.filter((t) => slotStatus(d, salon, t, availability, taken).free) })).filter((o) => o.slots.length);
+    if (options.length) days.push({ date: d, ours, options, conditional: isConditionalDay(d) });
+  }
+  return days;
+}
+const shortDay = (d) => new Intl.DateTimeFormat("es-AR", { weekday: "short", day: "numeric", month: "short" }).format(new Date(`${d}T12:00:00`));
+function pickKey(p) { return `${p.date}|${p.salon}|${p.time}`; }
+function optionText(p) { return `• ${deps.sessionSpeechDateText({ date: p.date, time: p.time })}, ${deps.sessionSpeechTimeText(p.time)}, en ${deps.sessionPlaceName(p.salon)}${isConditionalDay(p.date) ? " (viernes, condicional)" : ""}`; }
+function rejectMessage(r, c) {
+  const reason = document.getElementById("bkRejReason")?.value || REJECT_REASONS[0];
+  const picks = rejectState.picks;
+  const opciones = picks.length ? `${picks.length === 1 ? "Les proponemos esta opción" : "Les proponemos estas opciones"}:\n${picks.map(optionText).join("\n")}\n\nSi alguna les sirve, solicítenla desde el link (o avísennos por acá).\n\n` : "";
+  return fill(messages().reject, messageValues(c, null, { motivo: reason, opciones, link: "{link}", dia_pedido: `${deps.sessionSpeechDateText({ date: r.session_date, time: r.session_time })} a las ${deps.sessionSpeechTimeText(r.session_time)} en ${deps.sessionPlaceName(r.salon)}` }));
+}
+function renderRejectDialog() {
+  const r = requests.find((x) => x.id === rejectState?.requestId); const c = r && clientById(r.client_id); if (!r || !c) return;
+  const dlg = rejectDialog();
+  const days = rejectState.onlyOurs ? rejectState.days.filter((d) => d.ours.length) : rejectState.days;
+  const sel = new Set(rejectState.picks.map(pickKey));
+  const keepMsg = document.getElementById("bkRejMsg");
+  const msg = rejectState.msgEdited && keepMsg ? keepMsg.value : rejectMessage(r, c);
+  dlg.innerHTML = `<form method="dialog" onsubmit="return false;">
+    <div class="modal-head"><div><p class="eyebrow">Rechazar solicitud</p><h2>${esc(c.honoree)} <span class="muted">#${esc(c.code)}</span></h2><p class="muted">Pidió ${esc(shortDay(r.session_date))} · ${esc(r.session_time)} · ${esc(deps.sessionPlaceName(r.salon))}</p></div><button class="icon-btn" type="button" data-bk-rej-close aria-label="Cerrar">×</button></div>
+    <label class="fl">Motivo<select id="bkRejReason">${REJECT_REASONS.map((x) => `<option ${rejectState.reason === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+    <div class="bk-rej-head"><strong>Ofrecerle otras opciones</strong> <span class="muted">(hasta ${MAX_PICKS}) · ${rejectState.picks.length} elegida${rejectState.picks.length === 1 ? "" : "s"}</span>
+      <label class="bk-check"><input type="checkbox" id="bkRejOurs" ${rejectState.onlyOurs ? "checked" : ""}> Solo días en que ya estamos en un salón</label></div>
+    <div class="bk-rej-days">${days.length ? days.map((d) => `<div class="bk-rej-day${d.ours.length ? " ours" : ""}"><div class="bk-rej-date"><b>${esc(shortDay(d.date))}</b>${d.ours.length ? `<small class="bk-warn">Ya estamos en ${esc(d.ours.join(", "))}</small>` : ""}${d.conditional ? `<small class="muted">Viernes condicional</small>` : ""}</div><div class="bk-rej-opts">${d.options.map((o) => `<span class="bk-rej-salon">${esc(o.salon)}</span>${o.slots.map((t) => { const k = pickKey({ date: d.date, salon: o.salon, time: t }); return `<button type="button" class="bk-rej-slot${sel.has(k) ? " sel" : ""}" data-bk-rej-pick="${esc(k)}" aria-pressed="${sel.has(k)}">${t}</button>`; }).join("")}`).join("")}</div></div>`).join("") : `<p class="muted">No hay turnos libres en los próximos días${rejectState.onlyOurs ? " en días en que ya estamos en un salón" : ""}.</p>`}</div>
+    <label class="fl">Mensaje para el grupo (el link se agrega solo)<textarea id="bkRejMsg" rows="7">${esc(msg)}</textarea></label>
+    <div class="modal-actions"><button class="secondary-btn" type="button" data-bk-rej-close>Cancelar</button><button class="danger-btn" type="button" data-bk-rej-confirm>Rechazar y avisar en el grupo</button></div>
+  </form>`;
+  if (!dlg.open) dlg.showModal();
+}
+function openReject(requestId) {
+  const r = requests.find((x) => x.id === requestId); if (!r) return;
+  rejectState = { requestId, picks: [], onlyOurs: false, days: rejectOptions(r), reason: REJECT_REASONS[0], msgEdited: false };
+  // Si ese día ya estamos en otro salón, arrancamos con ese motivo.
+  if (takenSessions(r.client_id).some((x) => x.date === r.session_date && x.salon && x.salon !== r.salon)) rejectState.reason = REJECT_REASONS[0];
+  else rejectState.reason = REJECT_REASONS[1];
+  renderRejectDialog();
+}
+async function confirmReject() {
+  const r = requests.find((x) => x.id === rejectState?.requestId); const c = r && clientById(r.client_id); if (!r || !c) return;
+  const text = document.getElementById("bkRejMsg").value;
+  const picks = [...rejectState.picks];
+  rejectDialog().close();
+  await decide(r.id, false, { quiet: true });
+  try {
+    const link = await ensureLink(c.id);
+    const full = text.includes("{link}") ? text.split("{link}").join(linkUrl(link.token)) : `${text}\n${linkUrl(link.token)}`;
+    if (openWhatsapp(c, full)) deps.addHistory(c.id, { type: "booking_rejected_notified", text: `Solicitud rechazada y avisada en el grupo${picks.length ? ` · opciones ofrecidas: ${picks.map((p) => `${p.date} ${p.time} ${p.salon}`).join(" / ")}` : ""}` });
+  } catch (e) { console.error(e); deps.toast("Rechazada, pero no se pudo armar el link: mandalo desde la ficha"); }
+  deps.render();
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("#bkRejectDialog button"); if (!b || !rejectState) return;
+  if (b.hasAttribute("data-bk-rej-close")) { rejectDialog().close(); return; }
+  if (b.hasAttribute("data-bk-rej-confirm")) { confirmReject(); return; }
+  const k = b.dataset.bkRejPick; if (!k) return;
+  const [date, salon, time] = k.split("|");
+  const i = rejectState.picks.findIndex((p) => pickKey(p) === k);
+  if (i >= 0) rejectState.picks.splice(i, 1);
+  else if (rejectState.picks.length >= MAX_PICKS) { deps.toast(`Podés ofrecer hasta ${MAX_PICKS} opciones`); return; }
+  else rejectState.picks.push({ date, salon, time });
+  rejectState.picks.sort((a, b2) => pickKey(a).localeCompare(pickKey(b2)));
+  renderRejectDialog();
+});
+document.addEventListener("change", (e) => {
+  if (!rejectState) return;
+  if (e.target.id === "bkRejOurs") { rejectState.onlyOurs = e.target.checked; renderRejectDialog(); }
+  if (e.target.id === "bkRejReason") { rejectState.reason = e.target.value; renderRejectDialog(); }
+});
+document.addEventListener("input", (e) => { if (rejectState && e.target.id === "bkRejMsg") rejectState.msgEdited = true; });
 
 // ── Recordatorio y suspensión ───────────────────────────────────────────
 function upcomingSessions(days) {
@@ -357,7 +459,8 @@ function settingsHtml() {
     <label class="fl">Mensaje con el link<textarea id="bkMsgLink" rows="5">${esc(m.link)}</textarea></label>
     <label class="fl">Recordatorio 48 h<textarea id="bkMsgReminder" rows="5">${esc(m.reminder)}</textarea></label>
     <label class="fl">Aviso de suspensión<textarea id="bkMsgSuspend" rows="5">${esc(m.suspend)}</textarea></label>
-    <p class="template-help">Variables: <code>{nombre}</code> <code>{homenajeado}</code> <code>{link}</code> <code>{dia}</code> <code>{hora}</code> <code>{lugar}</code> <code>{mapa}</code> <code>{motivo}</code> <code>{cuando}</code> (hoy / mañana / el día) <code>{sesion}</code> (ej.: "el book de Sofi" o, si le escribís al homenajeado, solo "el book")</p>
+    <label class="fl">Aviso de solicitud rechazada<textarea id="bkMsgReject" rows="5">${esc(m.reject)}</textarea></label>
+    <p class="template-help">Variables: <code>{nombre}</code> <code>{homenajeado}</code> <code>{link}</code> <code>{dia}</code> <code>{hora}</code> <code>{lugar}</code> <code>{mapa}</code> <code>{motivo}</code> <code>{cuando}</code> (hoy / mañana / el día) <code>{sesion}</code> (ej.: "el book de Sofi" o, si le escribís al homenajeado, solo "el book") · en el aviso de rechazo: <code>{dia_pedido}</code> <code>{opciones}</code></p>
     <div class="modal-actions"><button class="primary-btn" id="bkSaveSettings">Guardar</button></div></div></details>`;
 }
 
@@ -392,7 +495,7 @@ function saveSettings() {
     autoConfirm: document.getElementById("bkAuto").checked,
     minNoticeDays: Number(document.getElementById("bkNotice").value || 0),
     rules: document.getElementById("bkRules").value.trim(),
-    messages: { link: document.getElementById("bkMsgLink").value.trim(), reminder: document.getElementById("bkMsgReminder").value.trim(), suspend: document.getElementById("bkMsgSuspend").value.trim() },
+    messages: { link: document.getElementById("bkMsgLink").value.trim(), reminder: document.getElementById("bkMsgReminder").value.trim(), suspend: document.getElementById("bkMsgSuspend").value.trim(), reject: document.getElementById("bkMsgReject").value.trim() },
   };
   deps.saveBookingSettings(booking);
   deps.toast("Normas y mensajes guardados");
@@ -409,7 +512,7 @@ export function initReservas(dependencies) {
     if (d.bkCopyLink) { await copyLink(d.bkCopyLink); return; }
     if (d.bkApprove) { await decide(d.bkApprove, true); return; }
     if (t.hasAttribute("data-bk-gcal-connect")) { deps.connectGoogleCalendar(); return; }
-    if (d.bkReject) { if (confirm("¿Rechazar este pedido? El turno queda libre y el cliente puede volver a elegir desde su link.")) await decide(d.bkReject, false); return; }
+    if (d.bkReject) { openReject(d.bkReject); return; }
     if (d.bkRemind) { sendReminder(d.bkRemind); return; }
     if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }
     if (d.bkSuspendEvent) { await suspend(d.bkSuspendEvent, SUSPEND_REASONS[0]); deps.render(); return; }

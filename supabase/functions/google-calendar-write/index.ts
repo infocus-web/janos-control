@@ -6,6 +6,7 @@
 //  { action: "create", key, event: { summary, description, location, date, time, minutes } }
 //      → crea el evento. Si ya existe uno con la misma key, no lo duplica.
 //  { action: "delete", key }  → borra los eventos con esa key (sesión suspendida).
+//  { action: "check" } → dice si la conexión permite escribir (no crea nada).
 // key: identifica la sesión (clientId|fecha|hora); va en extendedProperties
 // privadas del evento, así nunca se toca un evento cargado a mano.
 //
@@ -27,14 +28,14 @@ const CORS = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
-async function getAccessToken(refreshToken: string): Promise<string | null> {
+async function getToken(refreshToken: string): Promise<{ token: string | null; scope: string }> {
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ refresh_token: refreshToken, client_id: GOOGLE_CLIENT_ID, client_secret: GOOGLE_CLIENT_SECRET, grant_type: "refresh_token" }),
   });
   const data = await res.json().catch(() => ({}));
-  return data.access_token || null;
+  return { token: data.access_token || null, scope: String(data.scope || "") };
 }
 
 const isDate = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
@@ -66,15 +67,18 @@ serve(async (req) => {
 
     const { data: profile } = await supabase.from("profiles").select("google_refresh_token").eq("id", user.id).single();
     if (!profile?.google_refresh_token) return json({ error: "not_connected" });
-    const token = await getAccessToken(await decryptSecret(profile.google_refresh_token) as string);
+    const { token, scope } = await getToken(await decryptSecret(profile.google_refresh_token) as string);
     if (!token) return json({ error: "needs_reconnect" });
+    const canWrite = /auth\/calendar(\.events)?(\s|$)/.test(scope);
 
     const body = await req.json().catch(() => ({}));
+    if (body.action === "check") return json({ ok: canWrite, error: canWrite ? undefined : "needs_reconnect" });
+    if (!canWrite) return json({ error: "needs_reconnect" });
+
     const key = clip(body.key, 200);
     if (!key) return json({ error: "bad_request" }, 400);
 
     const existing = await findByKey(token, key);
-    // 403 = la conexión vieja (solo lectura) no alcanza para escribir.
     if (existing.status === 401 || existing.status === 403) return json({ error: "needs_reconnect" });
     if (!existing.ok) return json({ error: existing.error?.message || "calendar_error" });
 

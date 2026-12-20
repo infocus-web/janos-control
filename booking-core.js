@@ -172,7 +172,7 @@ export const DEFAULT_BOOKING_RULES = `• El book se hace en un salón de Jano's
 • Los viernes también se pueden pedir, pero son turnos condicionales: si se suma un evento en el salón ese día, vamos a tener que reprogramarlo.
 • También podés hacerlo en otro lugar que elijas vos (una plaza, un parque, tu casa). La elección y la reserva de ese lugar quedan por tu cuenta y a tu cargo.
 • Tenés 40 km de traslado bonificados: 20 km de ida y 20 km de vuelta, contados desde el salón de tu fiesta. Si el lugar queda más lejos, se suma un viático por los km excedentes: te lo calculamos acá cuando elegís el lugar.
-• Tu turno queda reservado cuando te lo confirmamos por WhatsApp.
+• Lo que elegís acá es una solicitud, no una reserva: queda sujeta a que la confirmemos por WhatsApp. Si esa fecha no se puede, te avisamos y te proponemos otras opciones.
 • Si surge un evento en el salón, mal clima u otro imprevisto, puede que tengamos que reprogramar. Te avisamos lo antes posible y elegís un nuevo turno desde este mismo link, sin costo.
 • Si necesitás cambiar el día, avisanos con al menos 48 horas de anticipación.
 • Si no venís y no avisaste, el nuevo turno queda sujeto a disponibilidad.

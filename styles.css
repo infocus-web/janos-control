@@ -986,3 +986,23 @@ button.col-chip:hover { filter: brightness(1.15); }
 .bk-chip-x:hover { color: var(--ink); background: var(--surface-3); }
 .bk-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 20px; border: 1px solid var(--gold-border, rgba(201,168,76,.32)); color: var(--gold-2); font-size: 11px; text-transform: capitalize; }
 @media (max-width: 760px) { .bk-panel .bk-row { padding: 12px 14px; } .bk-actions { width: 100%; } }
+
+/* Books · ventana "Rechazar solicitud" con propuesta de otras fechas */
+.bk-reject form { padding: 24px; }
+.bk-rej-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 16px 0 8px; }
+.bk-rej-head .bk-check { margin-left: auto; font-size: 13px; }
+.bk-rej-days { max-height: 42vh; overflow: auto; border: 1px solid var(--line-2); border-radius: 12px; }
+.bk-rej-day { display: grid; grid-template-columns: 130px 1fr; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); }
+.bk-rej-day:last-child { border-bottom: 0; }
+.bk-rej-day.ours { background: rgba(201,168,76,.08); }
+.bk-rej-date b { display: block; text-transform: capitalize; }
+.bk-rej-date small { display: block; font-size: 12px; }
+.bk-rej-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bk-rej-salon { font-size: 13px; color: var(--ink-2); margin: 0 2px 0 8px; }
+.bk-rej-salon:first-child { margin-left: 0; }
+.bk-rej-slot { border: 1px solid var(--line-2); background: var(--surface-2); color: var(--ink); border-radius: 8px; padding: 6px 10px; min-height: 34px; font: inherit; font-size: 13px; cursor: pointer; }
+.bk-rej-slot:hover { border-color: var(--gold, #c9a84c); }
+.bk-rej-slot.sel { border-color: var(--gold, #c9a84c); background: rgba(201,168,76,.18); color: var(--gold-2, #e8c97a); font-weight: 600; }
+.bk-rej-slot:focus-visible { outline: 2px solid var(--gold, #c9a84c); outline-offset: 2px; }
+.bk-reject textarea { width: 100%; }
+@media (max-width: 560px) { .bk-rej-day { grid-template-columns: 1fr; } }
