@@ -13,7 +13,7 @@
 // y Pablo lo envía.
 // ─────────────────────────────────────────────────────────────────────────
 import { cloudEnabled, supabase } from "./cloud.js";
-import { REASON_TEXT, SESSION_SALONS, addDays, bookingSettings, indexAvailability, slotStatus } from "./booking-core.js";
+import { CONDITIONAL_TEXT, REASON_TEXT, SESSION_SALONS, addDays, bookingSettings, indexAvailability, isConditionalDay, slotStatus } from "./booking-core.js";
 
 // Una sesión en "Otro lugar" (no es un salón de Jano's) no es un book: suele
 // ser el turno del Civil. Los mensajes la nombran según lo que es.
@@ -196,7 +196,7 @@ async function decide(requestId, accept, calWin = null) {
   if (error) { console.error(error); calWin?.close(); deps.toast("No se pudo guardar"); return; }
   Object.assign(r, patch);
   if (accept && c) {
-    deps.applySession(c.id, { date: r.session_date, time: r.session_time, location: r.salon, notes: r.client_note || "" }, "Pedido del cliente aprobado");
+    deps.applySession(c.id, { date: r.session_date, time: r.session_time, location: r.salon, notes: [r.client_note, travelText(r)].filter(Boolean).join("\n") }, "Pedido del cliente aprobado");
     const text = deps.speechMessage(c, "sessionConfirmed");
     openWhatsapp(c, text);
     const url = deps.calendarUrl(c.id);
@@ -252,13 +252,23 @@ function lastUpdate() {
 }
 function sessionLine(c, s) { const kind = s.location && !isSalonSession(s) ? ` <span class="bk-tag">${esc(sessionKind(c, s).replace(/^(el|la) /, ""))}</span>` : ""; return `<strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)}</span>${kind}<br><span>${esc(deps.dateText(s.date))} · ${esc(s.time)} · ${esc(s.location || s.salon)}</span>`; }
 
+// Viático del pedido (calculado por el link del cliente desde el salón de su fiesta).
+function money(n) { return "$" + Math.round(Number(n) || 0).toLocaleString("es-AR"); }
+function travelText(r) {
+  if (r.travel_km == null) return "";
+  const km = (n) => String(Math.round(Number(n) * 10) / 10).replace(".", ",");
+  return Number(r.travel_extra_km) > 0
+    ? `Viático: ${km(r.travel_km)} km ida y vuelta · ${km(r.travel_extra_km)} km excedentes = ${money(r.travel_amount)}`
+    : `Viático: ${km(r.travel_km)} km ida y vuelta · sin cargo (dentro de los 40 km)`;
+}
+
 function pendingHtml() {
   const list = requests.filter((r) => r.status === "pending");
   if (!list.length) return `<p class="muted">No hay pedidos esperando.</p>`;
   return list.map((r) => {
     const c = clientById(r.client_id); if (!c) return "";
     const st = slotStatus(r.session_date, r.salon, r.session_time, availability, takenSessions(r.client_id));
-    return `<div class="bk-row"><div>${sessionLine(c, { date: r.session_date, time: r.session_time, location: r.salon })}${r.client_note ? `<br><small class="muted">“${esc(r.client_note)}”</small>` : ""}${st.free ? "" : `<br><small class="bk-warn">${esc(REASON_TEXT[st.reason] || "")}</small>`}</div><div class="bk-actions"><button class="primary-btn" data-bk-approve="${r.id}">Aprobar</button><button class="ghost-btn" data-bk-reject="${r.id}">Rechazar</button></div></div>`;
+    return `<div class="bk-row"><div>${sessionLine(c, { date: r.session_date, time: r.session_time, location: r.salon })}${r.client_note ? `<br><small class="muted">“${esc(r.client_note)}”</small>` : ""}${travelText(r) ? `<br><small class="${Number(r.travel_extra_km) > 0 ? "bk-warn" : "muted"}">${esc(travelText(r))}</small>` : (isSalonSession({ location: r.salon }) ? "" : `<br><small class="bk-warn">Viático sin calcular: revisalo con el cliente</small>`)}${st.free ? "" : `<br><small class="bk-warn">${esc(REASON_TEXT[st.reason] || "")}</small>`}${isConditionalDay(r.session_date) ? `<br><small class="bk-warn">${esc(CONDITIONAL_TEXT)}</small>` : ""}</div><div class="bk-actions"><button class="primary-btn" data-bk-approve="${r.id}">Aprobar</button><button class="ghost-btn" data-bk-reject="${r.id}">Rechazar</button></div></div>`;
   }).join("");
 }
 function upcomingHtml() {
@@ -286,6 +296,23 @@ function waitingRebookHtml() {
   if (!list.length) return `<p class="muted">Nadie esperando nuevo turno.</p>`;
   return list.map((c) => `<div class="bk-row"><div><strong>${esc(c.honoree)}</strong> <span class="muted">#${esc(c.code)} · evento ${esc(deps.dateText(c.eventDate))}</span></div><div class="bk-actions"><button class="ghost-btn" data-bk-send-link="${c.id}">Reenviar link</button></div></div>`).join("");
 }
+// ── Viernes condicionales: si VANTIS marca un evento ese día en el salón,
+// la sesión hay que reprogramarla (norma de Pablo).
+function fridayAtRisk() {
+  const today = todayIso();
+  return deps.getClients().filter((c) => {
+    const s = c.photoSession;
+    if (!s?.date || s.date < today || !isSalonSession(s) || !isConditionalDay(s.date)) return false;
+    const row = availability.get(`${s.date}|${s.location}`);
+    return Boolean(row?.has_event);
+  }).sort((a, b) => a.photoSession.date.localeCompare(b.photoSession.date));
+}
+function fridayAtRiskHtml() {
+  const list = fridayAtRisk();
+  if (!list.length) return "";
+  return `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Viernes para reprogramar</h2><span class="muted">Entró un evento en el salón · el aviso lleva el link para elegir otro turno</span></div>${list.map((c) => `<div class="bk-row"><div>${sessionLine(c, c.photoSession)}<br><small class="bk-warn">Hay evento en el salón ese viernes (VANTIS)</small></div><div class="bk-actions"><button class="danger-btn" data-bk-suspend-event="${c.id}">Suspender y avisar</button></div></div>`).join("")}</div>`;
+}
+
 // ── Días bloqueados a mano (vacaciones, otro trabajo, etc.) ─────────────
 let blockForm = { from: "", to: "" };
 function blockedHtml() {
@@ -333,7 +360,7 @@ export function renderReservas() {
   if (!view || !deps) return;
   if (status === "error") { view.innerHTML = `<div class="panel"><p class="muted">No se pudieron cargar las reservas: ${esc(loadError)}</p><button class="secondary-btn" data-bk-reload>Reintentar</button></div>`; return; }
   const pend = requests.filter((r) => r.status === "pending").length;
-  view.innerHTML = `${notifyHtml()}
+  view.innerHTML = `${fridayAtRiskHtml()}${notifyHtml()}
   <div class="panel bk-panel"><div class="panel-head"><h2>Pedidos para aprobar ${pend ? `<b class="bk-count">${pend}</b>` : ""}</h2><span class="muted">${cfg().autoConfirm ? "Confirmación automática activada" : "Los clientes eligen; vos aprobás"}</span></div>${pendingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Próximas sesiones</h2><span class="muted">14 días · recordatorio 48 h</span></div>${upcomingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Esperando nuevo turno</h2><span class="muted">Sesiones suspendidas</span></div>${waitingRebookHtml()}</div>
@@ -376,6 +403,7 @@ export function initReservas(dependencies) {
     if (d.bkReject) { if (confirm("¿Rechazar este pedido? El turno queda libre y el cliente puede volver a elegir desde su link.")) await decide(d.bkReject, false); return; }
     if (d.bkRemind) { sendReminder(d.bkRemind); return; }
     if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }
+    if (d.bkSuspendEvent) { await suspend(d.bkSuspendEvent, SUSPEND_REASONS[0]); deps.render(); return; }
     if (t.hasAttribute("data-bk-suspend-cancel")) { suspendOpen = null; deps.render(); return; }
     if (d.bkSuspendOk) {
       const reason = document.querySelector(`[data-bk-reason="${CSS.escape(d.bkSuspendOk)}"]`)?.value || SUSPEND_REASONS[0];

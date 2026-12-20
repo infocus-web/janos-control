@@ -7,6 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#0f0a18">
 <title>Reservá tu book · Jano's</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" defer></script>
 <style>
   :root { --gold:#c9a84c; --gold-2:#e8c97a; --gold-soft:rgba(201,168,76,.12); --gold-border:rgba(201,168,76,.32); --bg:#0f0a18; --panel:#1a1226; --panel-2:#221833; --line:rgba(255,255,255,.09); --ink:#f3eefb; --muted:#b3a7c8; --ok:#3ecf8e; --warn:#f0b44c; --danger:#ef6b6b; }
   * { box-sizing:border-box; }
@@ -30,6 +32,27 @@
   .chip:hover { border-color:var(--gold-border); }
   .chip.sel { border-color:var(--gold); background:var(--gold-soft); }
   .chip.sel small { color:var(--gold-2); }
+  .chip.cond { border-style:dashed; }
+  .chip .tag { color:var(--warn); font-size:11px; font-weight:600; }
+  .note-km { margin:10px 0 0; font-size:14px; color:var(--muted); }
+  .custom-box { margin-top:12px; padding:14px; border-radius:12px; background:var(--panel-2); border:1px solid var(--gold-border); }
+  .custom-box label.fl { display:block; font-size:14px; color:var(--muted); }
+  .custom-box input[type=text] { width:100%; margin-top:6px; padding:12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font:inherit; font-size:16px; }
+  .custom-box input[type=text]:focus-visible { outline:2px solid var(--gold); outline-offset:1px; }
+  .chip.custom b { font-size:15px; }
+  .chip .fee { display:block; font-size:12px; color:var(--muted); margin-top:2px; }
+  .chip .fee.extra { color:var(--warn); }
+  .travel { margin:12px 0 0; padding:12px; border-radius:12px; font-size:15px; background:var(--panel-2); border:1px solid var(--line); }
+  .travel.extra { border-color:rgba(240,180,76,.45); background:rgba(240,180,76,.08); }
+  .travel strong { color:var(--gold-2); }
+  .row { display:flex; gap:8px; align-items:flex-end; }
+  .row .fl { flex:1; }
+  .btn-sm { border:1px solid var(--gold-border); background:transparent; color:var(--gold-2); border-radius:10px; padding:12px 14px; min-height:48px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .btn-sm:disabled { opacity:.5; cursor:default; }
+  .btn-sm:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+  #map { height:260px; margin-top:12px; border-radius:12px; border:1px solid var(--line); background:#ddd; }
+  .map-help { margin:8px 0 0; font-size:13px; color:var(--muted); }
+  .note-cond { margin:12px 0 0; padding:12px; border-radius:12px; font-size:15px; background:rgba(240,180,76,.10); border:1px solid rgba(240,180,76,.35); color:#ffe2b0; }
   .chip:focus-visible, .btn:focus-visible, .check input:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
   .salons { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
   .slots { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
@@ -57,7 +80,21 @@
 (() => {
   const app = document.getElementById("app");
   const token = (location.hash || "").replace(/^#/, "").trim();
-  let data = null, pick = { date: "", salon: "", time: "" }, accepted = false, showAll = false, busy = false, done = null;
+  const CUSTOM = "__custom__";
+  const KM_TEXT = "Tenés 40 km de traslado bonificados: 20 km de ida y 20 km de vuelta, contados desde el salón de tu fiesta.";
+  const money = (n) => "$" + Math.round(Number(n) || 0).toLocaleString("es-AR");
+  const kmTxt = (n) => `${String(Math.round(Number(n) * 10) / 10).replace(".", ",")} km`;
+  // Línea del viático: t = { km, extraKm, amount, from } | null
+  const travelHtml = (t) => {
+    if (!t) return `<p class="travel">No pudimos calcular la distancia. Te confirmamos el viático por WhatsApp.</p>`;
+    const from = data.partySalon ? ` desde Jano's ${esc(data.partySalon)}` : "";
+    if (!t.extraKm) return `<p class="travel">${esc(kmTxt(t.km))} ida y vuelta${from}: dentro de los 40 km bonificados, <strong>sin viático extra</strong>.</p>`;
+    return `<p class="travel extra">${esc(kmTxt(t.km))} ida y vuelta${from}. Pasa por ${esc(kmTxt(t.extraKm))} los 40 km bonificados: <strong>viático de ${esc(money(t.amount))}</strong>, que se suma al servicio.</p>`;
+  };
+  const CUSTOM_TEXT = "La elección y la reserva del lugar quedan por tu cuenta y a tu cargo.";
+  const SS_TEXT = 'El Palacio Sans Souci no está incluido entre los salones, salvo que hayas contratado el servicio "Book de fotos Palacio Sans Souci".';
+  const emptyPick = () => ({ date: "", salon: "", time: "", place: "", placeOk: false, coords: "", travel: undefined, quoting: false, quoteErr: "" });
+  let data = null, pick = emptyPick(), accepted = false, showAll = false, busy = false, done = null;
   const DAYS_SHOWN = 21;
 
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
@@ -66,7 +103,14 @@
   const shortWd = (s) => new Intl.DateTimeFormat("es-AR", { weekday:"short" }).format(d12(s)).replace(".", "");
   const dayMonth = (s) => new Intl.DateTimeFormat("es-AR", { day:"numeric", month:"short" }).format(d12(s)).replace(".", "");
   const place = (salon) => salon === "Sans Souci" ? "Palacio Sans Souci" : `Jano's ${salon}`;
-  const when = (x) => `${longDate(x.date)} a las ${x.time} h en ${place(x.salon)}`;
+  // x.custom: lugar elegido por el cliente (en x.salon va lo que escribió).
+  const where = (x) => x.salon === CUSTOM ? (x.place.trim() || (x.coords ? "el punto que marcaste en el mapa" : "el lugar que elijas")) : x.custom ? x.salon : place(x.salon);
+  const when = (x) => `${longDate(x.date)} a las ${x.time} h en ${where(x)}`;
+  const ready = () => Boolean(pick.date && pick.salon && pick.time && accepted && (pick.salon !== CUSTOM || ((pick.place.trim().length >= 5 || pick.coords) && pick.placeOk && !pick.quoting)));
+  const isFri = (s) => d12(s).getDay() === 5;
+  const COND_NOTE = "Los viernes son turnos condicionales: si se suma un evento en el salón ese día, vamos a tener que reprogramar tu book. Si pasa, te avisamos lo antes posible y elegís otro turno sin costo.";
+  const feeTag = (t) => !t ? "" : t.extraKm ? `<span class="fee extra">+ ${esc(money(t.amount))} viático</span>` : `<span class="fee">sin viático</span>`;
+  const condNote = (x) => (x && (x.conditional ?? isFri(x.date))) ? `<p class="note-cond">${esc(COND_NOTE)}</p>` : "";
 
   async function api(action, extra = {}) {
     const r = await fetch("/api/client-booking", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ action, token, ...extra }) });
@@ -84,12 +128,12 @@
   function statusCard() {
     if (done) {
       return `<section class="card status" aria-live="polite"><h2>${done.status === "accepted" ? "¡Listo, tu book quedó reservado!" : "¡Recibimos tu pedido!"}</h2>
-        <p class="summary"><strong>${esc(when(done))}</strong></p>
+        <p class="summary"><strong>${esc(when(done))}</strong></p>${condNote(done)}${done.travel !== undefined ? travelHtml(done.travel) : ""}${done.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}
         <p class="muted">${done.status === "accepted" ? "Te escribimos por WhatsApp con la ubicación." : "Lo revisamos y te confirmamos por WhatsApp. Hasta que te confirmemos, el turno queda apartado para vos."}</p>
         <p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
     }
-    if (data.pending) return `<section class="card status"><h2>Tenés un pedido esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p><p class="muted">Te confirmamos por WhatsApp. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
-    if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p><p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp con al menos 48 horas de anticipación.</p></section>`;
+    if (data.pending) return `<section class="card status"><h2>Tenés un pedido esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p>${condNote(data.pending)}${data.pending.travel ? travelHtml(data.pending.travel) : ""}${data.pending.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}<p class="muted">Te confirmamos por WhatsApp. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
+    if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p>${condNote(data.session)}${data.session.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}<p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp con al menos 48 horas de anticipación.</p></section>`;
     if (data.suspended) return `<section class="card status"><h2>Tuvimos que reprogramar tu book</h2><p class="muted">Perdón por el cambio. Elegí un nuevo turno abajo, sin costo.</p></section>`;
     return "";
   }
@@ -100,15 +144,26 @@
     }
     const days = showAll ? data.days : data.days.slice(0, DAYS_SHOWN);
     const day = data.days.find((d) => d.date === pick.date);
-    const opt = day?.options.find((o) => o.salon === pick.salon);
+    const isCustom = pick.salon === CUSTOM;
+    const slots = isCustom ? (day?.customSlots || []) : (day?.options.find((o) => o.salon === pick.salon)?.slots || []);
     return `<section class="card"><h2>Elegí tu turno</h2>
-      <div class="step"><p class="step-title" id="t-day">1. Día</p><div class="days" role="group" aria-labelledby="t-day">${days.map((d) => `<button type="button" class="chip${pick.date === d.date ? " sel" : ""}" data-date="${d.date}" aria-pressed="${pick.date === d.date}"><small>${esc(shortWd(d.date))}</small><b>${esc(dayMonth(d.date))}</b></button>`).join("")}</div>
+      <div class="step"><p class="step-title" id="t-day">1. Día</p><div class="days" role="group" aria-labelledby="t-day">${days.map((d) => `<button type="button" class="chip${pick.date === d.date ? " sel" : ""}${d.conditional ? " cond" : ""}" data-date="${d.date}" aria-pressed="${pick.date === d.date}"${d.conditional ? ` aria-label="${esc(longDate(d.date))}, turno condicional"` : ""}><small>${esc(shortWd(d.date))}</small><b>${esc(dayMonth(d.date))}</b>${d.conditional ? `<span class="tag">condicional</span>` : ""}</button>`).join("")}</div>
       ${!showAll && data.days.length > DAYS_SHOWN ? `<button type="button" class="btn btn-ghost more" data-more>Ver más días</button>` : ""}</div>
-      ${day ? `<div class="step"><p class="step-title" id="t-salon">2. Salón</p><div class="salons" role="group" aria-labelledby="t-salon">${day.options.map((o) => `<button type="button" class="chip${pick.salon === o.salon ? " sel" : ""}" data-salon="${esc(o.salon)}" aria-pressed="${pick.salon === o.salon}"><b>${esc(place(o.salon))}</b><small>${o.slots.length} horario${o.slots.length === 1 ? "" : "s"}</small></button>`).join("")}</div></div>` : ""}
-      ${opt ? `<div class="step"><p class="step-title" id="t-time">3. Horario</p><div class="slots" role="group" aria-labelledby="t-time">${opt.slots.map((t) => `<button type="button" class="chip${pick.time === t ? " sel" : ""}" data-time="${t}" aria-pressed="${pick.time === t}"><b>${t}</b><small>3 h</small></button>`).join("")}</div></div>` : ""}
-      ${pick.date && pick.salon && pick.time ? `<p class="summary step">Elegiste: <strong>${esc(when(pick))}</strong></p>` : ""}
+      ${day?.conditional ? condNote(day) : ""}
+      ${day ? `<div class="step"><p class="step-title" id="t-salon">2. Lugar</p><div class="salons" role="group" aria-labelledby="t-salon">${day.options.map((o) => `<button type="button" class="chip${pick.salon === o.salon ? " sel" : ""}" data-salon="${esc(o.salon)}" aria-pressed="${pick.salon === o.salon}"><b>${esc(place(o.salon))}</b><small>${o.slots.length} horario${o.slots.length === 1 ? "" : "s"}</small>${feeTag(data.salonTravel?.[o.salon])}</button>`).join("")}${(day.customSlots || []).length ? `<button type="button" class="chip custom${isCustom ? " sel" : ""}" data-salon="${CUSTOM}" aria-pressed="${isCustom}"><b>Otro lugar</b><small>lo elegís vos</small></button>` : ""}</div>
+      <p class="note-km">${esc(KM_TEXT)}${data.sansSouci ? "" : ` ${esc(SS_TEXT)}`}</p>
+      ${pick.salon && !isCustom ? travelHtml(data.salonTravel?.[pick.salon] ?? null) : ""}
+      ${isCustom ? `<div class="custom-box">
+        <div class="row"><label class="fl" for="place">Dirección o nombre del lugar<input type="text" id="place" maxlength="150" autocomplete="street-address" placeholder="Ej.: Plaza 1° de Mayo, Pilar" value="${esc(pick.place)}"></label><button type="button" class="btn-sm" data-quote ${pick.quoting ? "disabled" : ""}>${pick.quoting ? "Calculando…" : "Calcular"}</button></div>
+        <div id="map" role="application" aria-label="Mapa: tocá para marcar el lugar del book"></div>
+        <p class="map-help">O tocá el mapa para marcar el lugar exacto. El punto dorado es el salón de tu fiesta.</p>
+        ${pick.quoteErr ? `<p class="msg err">${esc(pick.quoteErr)}</p>` : pick.travel !== undefined ? travelHtml(pick.travel) : ""}
+        <p class="note-km">${esc(CUSTOM_TEXT)}</p>
+        <label class="check"><input type="checkbox" id="placeOk" ${pick.placeOk ? "checked" : ""}> <span>Entiendo que la elección y la reserva del lugar quedan a mi cargo.</span></label></div>` : ""}</div>` : ""}
+      ${pick.salon && slots.length ? `<div class="step"><p class="step-title" id="t-time">3. Horario</p><div class="slots" role="group" aria-labelledby="t-time">${slots.map((t) => `<button type="button" class="chip${pick.time === t ? " sel" : ""}" data-time="${t}" aria-pressed="${pick.time === t}"><b>${t}</b><small>3 h</small></button>`).join("")}</div></div>` : ""}
+      ${pick.date && pick.salon && pick.time ? `<p class="summary step" id="pickSummary">Elegiste: <strong>${esc(when(pick))}</strong></p>` : ""}
       ${!accepted ? `<p class="muted step">Para reservar, primero aceptá las normas de arriba.</p>` : ""}
-      <button type="button" class="btn" data-book ${pick.date && pick.salon && pick.time && accepted && !busy ? "" : "disabled"}>${busy ? "Reservando…" : (data.autoConfirm ? "Reservar este turno" : "Pedir este turno")}</button>
+      <button type="button" class="btn" data-book ${ready() && !busy ? "" : "disabled"}>${busy ? "Reservando…" : (data.autoConfirm ? "Reservar este turno" : "Pedir este turno")}</button>
       <p class="msg err" id="err" role="alert"></p></section>`;
   }
 
@@ -119,6 +174,43 @@
       <label class="check"><input type="checkbox" id="acc" ${accepted ? "checked" : ""}> <span>Leí y acepto las normas de reserva y reprogramación.</span></label>
       <p class="muted">Podés reservar un solo turno. Elegí bien: para cambiarlo después hay que escribirnos.</p></section>${pickerCard()}`}`;
     if (errText) { const e = document.getElementById("err"); if (e) e.textContent = errText; }
+    mountMap();
+  }
+
+  // ── Mapa de "Otro lugar" (Leaflet + OpenStreetMap) ──────────────────
+  let map = null, marker = null;
+  const parseLL = (c) => { const [a, b] = String(c || "").split(",").map(Number); return Number.isFinite(a) && Number.isFinite(b) ? [a, b] : null; };
+  function setMarker(ll) {
+    if (!map || !ll) return;
+    if (marker) marker.setLatLng(ll); else marker = window.L.marker(ll).addTo(map);
+  }
+  function mountMap() {
+    map = null; marker = null;
+    const el = document.getElementById("map");
+    if (!el) return;
+    if (!window.L) { setTimeout(mountMap, 300); return; }
+    const party = parseLL(data.partyCoords);
+    const point = parseLL(pick.coords) || (pick.travel?.location ? [pick.travel.location.lat, pick.travel.location.lng] : null);
+    map = window.L.map(el, { scrollWheelZoom: false }).setView(point || party || [-34.46, -58.8], point ? 14 : 11);
+    window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+    if (party) window.L.circleMarker(party, { radius: 8, color: "#c9a84c", fillColor: "#e8c97a", fillOpacity: 1 }).addTo(map).bindTooltip(`Jano's ${data.partySalon}`);
+    if (point) setMarker(point);
+    map.on("click", (ev) => {
+      pick.coords = `${ev.latlng.lat.toFixed(6)},${ev.latlng.lng.toFixed(6)}`;
+      setMarker(ev.latlng);
+      quote();
+    });
+  }
+  async function quote() {
+    if (pick.quoting) return;
+    if (!pick.coords && pick.place.trim().length < 5) { pick.quoteErr = "Escribí la dirección o marcá el lugar en el mapa."; render(); return; }
+    pick.quoting = true; pick.quoteErr = ""; render();
+    try {
+      const r = await api("quote", { place: pick.place, coords: pick.coords });
+      pick.travel = r.ok ? r.travel : null;
+      pick.quoteErr = r.ok ? "" : r.error;
+    } catch (e) { pick.quoteErr = e.message; pick.travel = undefined; }
+    pick.quoting = false; render();
   }
 
   function fatal(text) { app.innerHTML = `<p class="eyebrow">Jano's · Fotografía</p><h1>Reservá tu book</h1><p class="msg err" role="alert">${esc(text)}</p>`; }
@@ -129,22 +221,36 @@
     catch (e) { fatal(e.message); }
   }
 
-  app.addEventListener("change", (e) => { if (e.target.id === "acc") { accepted = e.target.checked; render(); } });
+  app.addEventListener("change", (e) => {
+    if (e.target.id === "acc") { accepted = e.target.checked; render(); }
+    if (e.target.id === "placeOk") { pick.placeOk = e.target.checked; render(); }
+  });
+  // Mientras escribe la dirección no redibujamos (se perdería el foco): solo
+  // actualizamos el resumen y el botón.
+  app.addEventListener("keydown", (e) => { if (e.target.id === "place" && e.key === "Enter") { e.preventDefault(); pick.coords = ""; quote(); } });
+  app.addEventListener("input", (e) => {
+    if (e.target.id !== "place") return;
+    pick.place = e.target.value;
+    if (!pick.coords && pick.travel !== undefined) { pick.travel = undefined; const t = app.querySelector(".custom-box .travel"); if (t) t.remove(); }
+    const sum = document.getElementById("pickSummary"); if (sum) sum.innerHTML = `Elegiste: <strong>${esc(when(pick))}</strong>`;
+    const btn = app.querySelector("[data-book]"); if (btn) btn.disabled = !ready() || busy;
+  });
   app.addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.date) { pick = { date: b.dataset.date, salon: "", time: "" }; const day = data.days.find((d) => d.date === pick.date); if (day?.options.length === 1) pick.salon = day.options[0].salon; render(); return; }
-    if (b.dataset.salon) { pick.salon = b.dataset.salon; pick.time = ""; render(); return; }
+    if (b.dataset.date) { pick = { ...emptyPick(), date: b.dataset.date }; const day = data.days.find((d) => d.date === pick.date); if (day?.options.length === 1 && !(day.customSlots || []).length) pick.salon = day.options[0].salon; render(); return; }
+    if (b.dataset.salon) { pick.salon = b.dataset.salon; pick.time = ""; render(); if (pick.salon === CUSTOM) document.getElementById("place")?.focus(); return; }
     if (b.dataset.time) { pick.time = b.dataset.time; render(); return; }
+    if (b.hasAttribute("data-quote")) { pick.coords = ""; quote(); return; }
     if (b.hasAttribute("data-more")) { showAll = true; render(); return; }
     if (b.hasAttribute("data-book")) {
       if (busy) return; busy = true; render();
       try {
-        const r = await api("book", pick);
-        done = { ...pick, status: r.status }; busy = false; pick = { date: "", salon: "", time: "" };
+        const r = await api("book", { date: pick.date, time: pick.time, salon: pick.salon, place: pick.place, coords: pick.coords, placeAccepted: pick.placeOk });
+        done = { date: r.date, time: r.time, salon: r.salon, custom: r.custom, status: r.status, conditional: r.conditional, travel: r.travel ?? null }; busy = false; pick = emptyPick();
         data = await api("data").catch(() => data); render(); window.scrollTo({ top: 0, behavior: "smooth" });
       } catch (err) {
         busy = false;
-        if (err.status === 409) { try { data = await api("data"); } catch {} pick = { date: "", salon: "", time: "" }; }
+        if (err.status === 409) { try { data = await api("data"); } catch {} pick = emptyPick(); }
         render(err.message);
       }
     }
