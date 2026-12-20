@@ -10,8 +10,10 @@
 
 export const SESSION_SALONS = ["Pilar Hotel","Del Viso","Acceso Oeste","Hurlingham","Maschwitz","Benavidez 1","Benavidez 2","Villa de Mayo","Ituzaingó 2","Sans Souci"];
 export const SESSION_SLOTS = ["13:00","15:00","17:00"];
-// En VANTIS una sesión normal ocupa el salón 3 horas.
-export const SESSION_MINUTES = 180;
+// Nuestros books duran 2 horas (turnos 13, 15 y 17: hay 2 h entre book y book).
+export const SESSION_MINUTES = 120;
+// Los books de VANTIS que no traen hora de fin ocupan el salón 3 horas (norma de VANTIS).
+export const VANTIS_BOOK_MINUTES = 180;
 // Norma de Pablo: books de lunes a jueves, excepto feriados.
 export const SESSION_WEEKDAYS = [1, 2, 3, 4];
 // Viernes: se puede pedir, pero es CONDICIONAL: si después se suma un evento
@@ -131,7 +133,7 @@ export function slotStatus(dateStr, salon, time, availability, ownSessions) {
   const codes = new Set(sameDay.map((s) => String(s.code || "")).filter(Boolean));
   const vantis = (row.books || []).filter((b) => {
     if (!b.from || (b.code && codes.has(String(b.code)))) return false;
-    const bFrom = toMinutes(b.from), bTo = b.to ? toMinutes(b.to) : bFrom + SESSION_MINUTES;
+    const bFrom = toMinutes(b.from), bTo = b.to ? toMinutes(b.to) : bFrom + VANTIS_BOOK_MINUTES;
     return overlap(from, to, bFrom, bTo);
   }).length;
   const ours = sameDay.filter((s) => s.salon === salon && overlap(from, to, toMinutes(s.time), toMinutes(s.time) + SESSION_MINUTES)).length;

@@ -33,6 +33,13 @@
   .chip.sel { border-color:var(--gold); background:var(--gold-soft); }
   .chip.sel small { color:var(--gold-2); }
   .chip.cond { border-style:dashed; }
+  .cal { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; }
+  .cal-wd { text-align:center; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; padding-bottom:2px; }
+  .cal .chip { padding:8px 4px; min-height:58px; }
+  .cal .chip b { font-size:17px; }
+  .cal .chip small { font-size:11px; }
+  .cal .chip.off { opacity:.28; cursor:default; display:block; text-align:center; }
+  .cal .chip .tag { font-size:10px; }
   .chip .tag { color:var(--warn); font-size:11px; font-weight:600; }
   .note-km { margin:10px 0 0; font-size:14px; color:var(--muted); }
   .custom-box { margin-top:12px; padding:14px; border-radius:12px; background:var(--panel-2); border:1px solid var(--gold-border); }
@@ -99,7 +106,7 @@
   const SS_TEXT = 'El Palacio Sans Souci no está incluido entre los salones, salvo que hayas contratado el servicio "Book de fotos Palacio Sans Souci".';
   const emptyPick = () => ({ date: "", salon: "", time: "", place: "", placeOk: false, coords: "", travel: undefined, quoting: false, quoteErr: "" });
   let data = null, pick = emptyPick(), accepted = false, showAll = false, busy = false, done = null;
-  const DAYS_SHOWN = 21;
+  const WEEKS_SHOWN = 4; // semanas visibles antes de "Ver más semanas"
 
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
   const d12 = (s) => new Date(`${s}T12:00:00`);
@@ -160,13 +167,30 @@
     if (!data.days.length) {
       return `<section class="card"><h2>Elegí tu turno</h2><p class="muted">En este momento no hay turnos libres para elegir online. Escribinos por WhatsApp y lo coordinamos.</p></section>`;
     }
-    const days = showAll ? data.days : data.days.slice(0, DAYS_SHOWN);
+    // Calendario de lunes a viernes: una fila por semana. Los días que no se
+    // pueden pedir (anticipación, feriados, bloqueados, sin lugar) quedan en gris.
+    const byDate = new Map(data.days.map((d) => [d.date, d]));
+    const iso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    const first = d12(data.days[0].date); first.setDate(first.getDate() - ((first.getDay() + 6) % 7));
+    const lastDate = data.days[data.days.length - 1].date;
+    const weeks = [];
+    for (const w = new Date(first); iso(w) <= lastDate; w.setDate(w.getDate() + 7)) {
+      weeks.push([0, 1, 2, 3, 4].map((i) => { const x = new Date(w); x.setDate(x.getDate() + i); return iso(x); }));
+    }
+    const shownWeeks = showAll ? weeks : weeks.slice(0, WEEKS_SHOWN);
+    const cell = (date) => {
+      const d = byDate.get(date); const dt = d12(date);
+      const num = `<b>${dt.getDate()}</b><small>${esc(dayMonth(date).replace(/^\d+\s*/, ""))}</small>`;
+      if (!d) return `<span class="chip off" aria-hidden="true">${num}</span>`;
+      return `<button type="button" class="chip${pick.date === d.date ? " sel" : ""}${d.conditional ? " cond" : ""}" data-date="${d.date}" aria-pressed="${pick.date === d.date}" aria-label="${esc(longDate(d.date))}${d.conditional ? ", turno condicional" : ""}">${num}${d.conditional ? `<span class="tag">condicional</span>` : ""}</button>`;
+    };
     const day = data.days.find((d) => d.date === pick.date);
     const isCustom = pick.salon === CUSTOM;
     const slots = isCustom ? (day?.customSlots || []) : (day?.options.find((o) => o.salon === pick.salon)?.slots || []);
     return `<section class="card"><h2>Elegí tu turno</h2>
-      <div class="step"><p class="step-title" id="t-day">1. Día</p><div class="days" role="group" aria-labelledby="t-day">${days.map((d) => `<button type="button" class="chip${pick.date === d.date ? " sel" : ""}${d.conditional ? " cond" : ""}" data-date="${d.date}" aria-pressed="${pick.date === d.date}"${d.conditional ? ` aria-label="${esc(longDate(d.date))}, turno condicional"` : ""}><small>${esc(shortWd(d.date))}</small><b>${esc(dayMonth(d.date))}</b>${d.conditional ? `<span class="tag">condicional</span>` : ""}</button>`).join("")}</div>
-      ${!showAll && data.days.length > DAYS_SHOWN ? `<button type="button" class="btn btn-ghost more" data-more>Ver más días</button>` : ""}</div>
+      <div class="step"><p class="step-title" id="t-day">1. Día</p><div class="cal" role="group" aria-labelledby="t-day">${["Lun", "Mar", "Mié", "Jue", "Vie"].map((w) => `<span class="cal-wd">${w}</span>`).join("")}${shownWeeks.flat().map(cell).join("")}</div>
+      <p class="map-help">Sábados, domingos y feriados no hay books. Los días en gris no se pueden pedir.</p>
+      ${!showAll && weeks.length > WEEKS_SHOWN ? `<button type="button" class="btn btn-ghost more" data-more>Ver más semanas</button>` : ""}</div>
       ${day?.conditional ? condNote(day) : ""}
       ${day ? `<div class="step"><p class="step-title" id="t-salon">2. Lugar</p><div class="salons" role="group" aria-labelledby="t-salon">${day.options.map((o) => `<button type="button" class="chip${pick.salon === o.salon ? " sel" : ""}" data-salon="${esc(o.salon)}" aria-pressed="${pick.salon === o.salon}"><b>${esc(place(o.salon))}</b><small>${o.slots.length} horario${o.slots.length === 1 ? "" : "s"}</small>${feeTag(data.salonTravel?.[o.salon])}</button>`).join("")}${(day.customSlots || []).length ? `<button type="button" class="chip custom${isCustom ? " sel" : ""}" data-salon="${CUSTOM}" aria-pressed="${isCustom}"><b>Otro lugar</b><small>lo elegís vos</small></button>` : ""}</div>
       <p class="note-km">${esc(KM_TEXT)}${data.sansSouci ? "" : ` ${esc(SS_TEXT)}`}</p>
@@ -178,7 +202,7 @@
         ${pick.quoteErr ? `<p class="msg err">${esc(pick.quoteErr)}</p>` : pick.travel !== undefined ? travelHtml(pick.travel) : ""}
         <p class="note-km">${esc(CUSTOM_TEXT)}</p>
         <label class="check"><input type="checkbox" id="placeOk" ${pick.placeOk ? "checked" : ""}> <span>Entiendo que la elección y la reserva del lugar quedan a mi cargo.</span></label></div>` : ""}</div>` : ""}
-      ${pick.salon && slots.length ? `<div class="step"><p class="step-title" id="t-time">3. Horario</p><div class="slots" role="group" aria-labelledby="t-time">${slots.map((t) => `<button type="button" class="chip${pick.time === t ? " sel" : ""}" data-time="${t}" aria-pressed="${pick.time === t}"><b>${t}</b><small>3 h</small></button>`).join("")}</div></div>` : ""}
+      ${pick.salon && slots.length ? `<div class="step"><p class="step-title" id="t-time">3. Horario</p><div class="slots" role="group" aria-labelledby="t-time">${slots.map((t) => `<button type="button" class="chip${pick.time === t ? " sel" : ""}" data-time="${t}" aria-pressed="${pick.time === t}"><b>${t}</b><small>2 h</small></button>`).join("")}</div></div>` : ""}
       ${pick.date && pick.salon && pick.time ? `<p class="summary step" id="pickSummary">Elegiste: <strong>${esc(when(pick))}</strong></p>` : ""}
       ${!accepted ? `<p class="muted step">Para solicitar, primero aceptá las normas de arriba.</p>` : ""}
       <button type="button" class="btn" data-book ${ready() && !busy ? "" : "disabled"}>${busy ? "Enviando…" : (data.autoConfirm ? "Reservar este turno" : "Solicitar este turno")}</button>
