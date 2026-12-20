@@ -1098,16 +1098,22 @@ async function calendarWrite(payload){try{const{data:{session}}=await supabase.a
 async function saveSessionToCalendar(clientId){const c=state.clients.find(x=>x.id===clientId);if(!c?.photoSession?.date)return {error:"no_session"};return calendarWrite({action:"create",key:sessionCalendarKey(c.id,c.photoSession),event:calendarEventData(c,c.photoSession)});}
 async function removeSessionFromCalendar(clientId,session){if(!session?.date)return {ok:true};return calendarWrite({action:"delete",key:sessionCalendarKey(clientId,session)});}
 function savePhotoSession(form){const data=Object.fromEntries(new FormData(form)),client=state.clients.find(item=>item.id===data.clientId);if(!client)return false;const session={date:data.date,time:data.time,location:data.location.trim(),team:String(data.team||"").trim(),includesFashionProduction:form.elements.includesFashionProduction.checked,includesMakeupHair:form.elements.includesMakeupHair.checked,notes:String(data.notes||"").trim(),updatedAt:new Date().toISOString()};if(!session.date||!session.time||!session.location){toast("Completá día, hora y lugar de la sesión.");return false;}
-  // Google Calendar es de solo lectura para la app (ver README): este botón solo
-  // abre un evento NUEVO precargado, no edita ni borra el que ya existía. Si es
-  // una reprogramación (ya había fecha antes), avisamos para que no quede
-  // duplicado en Calendar.
+  // Google Calendar: se guarda solo (google-calendar-write). Si es un cambio de
+  // día/hora/lugar, se borra el evento anterior y se crea el nuevo.
   const previous=client.photoSession;
   const isReschedule=Boolean(previous?.date)&&(previous.date!==session.date||previous.time!==session.time||previous.location!==session.location);
-  client.photoSession=session;client.history=client.history||[];client.history.push({date:session.updatedAt,text:`Sesión de fotos agendada para ${sessionDateTimeText(session)} en ${session.location}`,type:"photo_session",photoSession:session});const _coordTask=client.tasks.find(t=>t.key==="coordinateSession");if(_coordTask&&_coordTask.status!=="done"){_coordTask.status="done";_coordTask.completedAt=session.date||todayIso();}syncTasks(client);saveState();window.open(googleCalendarUrl(client,session),"janosExternal","noopener,noreferrer");
-  const savedMsg=session.includesFashionProduction?"Sesión guardada, Google Calendar abierto y adicional de Moda agregado a rendir":"Sesión guardada y Google Calendar abierto";
-  if(isReschedule)toast(`${savedMsg}. Se abrió como evento nuevo: borrá el anterior en Calendar a mano.`,4500);else toast(savedMsg);
+  client.photoSession=session;client.history=client.history||[];client.history.push({date:session.updatedAt,text:`Sesión de fotos agendada para ${sessionDateTimeText(session)} en ${session.location}`,type:"photo_session",photoSession:session});const _coordTask=client.tasks.find(t=>t.key==="coordinateSession");if(_coordTask&&_coordTask.status!=="done"){_coordTask.status="done";_coordTask.completedAt=session.date||todayIso();}syncTasks(client);saveState();
+  syncSessionCalendar(client.id,previous,session,isReschedule);
   return true;}
+// Guarda la sesión en Google Calendar después de guardarla en la ficha.
+async function syncSessionCalendar(clientId,previous,session,isReschedule){
+  const moda=session.includesFashionProduction?" (y adicional de Moda agregado a rendir)":"";
+  if(isReschedule||(previous?.date&&previous.date===session.date&&previous.time===session.time))await removeSessionFromCalendar(clientId,previous);
+  const r=await saveSessionToCalendar(clientId);
+  if(r?.ok){addClientHistory(clientId,{type:"gcal_opened",text:isReschedule?"Sesión cambiada: Google Calendar actualizado (se borró el evento anterior)":"Sesión guardada automáticamente en Google Calendar",sessionDate:session.date,sessionTime:session.time,location:session.location});toast(`Sesión guardada${moda}${isReschedule?" · Google Calendar actualizado":" · guardada en Google Calendar"}`);}
+  else toast(`Sesión guardada${moda}, pero no se pudo guardar en Google Calendar${r?.error==="needs_reconnect"||r?.error==="not_connected"?" (reconectalo en Books)":""}: usá "Agregar a Calendar".`,5000);
+  render();
+}
 // ── Puentes para reservas.js (Books) ─────────────────────────────────────
 // Pasa un turno (aprobado o reservado por el cliente desde el link) a la ficha,
 // igual que savePhotoSession pero sin abrir Google Calendar ni el formulario.
@@ -2388,7 +2394,7 @@ initReservas({
   sessionSpeechDateText,sessionSpeechTimeText,sessionPlaceName,sessionMapsUrl,speechMessage,
   sendToGroup:sendGroupText,
   calendarUrl:(clientId)=>{const c=state.clients.find(x=>x.id===clientId);return c?.photoSession?.date?googleCalendarUrl(c,c.photoSession):"";},
-  applySession:applyBookedSession,suspendSession:suspendBookedSession,saveSessionToCalendar,removeSessionFromCalendar,connectGoogleCalendar,calendarNeedsReconnect:()=>gcalNeedsReconnect,addHistory:addClientHistory,saveBookingSettings,
+  applySession:applyBookedSession,suspendSession:suspendBookedSession,saveSessionToCalendar,removeSessionFromCalendar,openSessionForm:(id)=>openPhotoSessionForm(id),connectGoogleCalendar,calendarNeedsReconnect:()=>gcalNeedsReconnect,addHistory:addClientHistory,saveBookingSettings,
   closeDetail:()=>{const d=document.getElementById("detailDialog");if(d.open)d.close();},
   setView,
 });

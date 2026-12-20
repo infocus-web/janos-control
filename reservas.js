@@ -412,7 +412,7 @@ function upcomingHtml() {
   return list.map((c) => {
     const s = c.photoSession; const due = s.date <= soon;
     const form = suspendOpen === c.id ? `<div class="bk-suspend"><label class="fl">Motivo<select data-bk-reason="${c.id}">${SUSPEND_REASONS.map((r) => `<option>${esc(r)}</option>`).join("")}</select></label><div class="bk-actions"><button class="danger-btn" data-bk-suspend-ok="${c.id}">Confirmar suspensión</button><button class="ghost-btn" data-bk-suspend-cancel>Cancelar</button></div></div>` : "";
-    return `<div class="bk-row"><div>${sessionLine(c, s)}${due ? `<br><small class="${reminded(c) ? "muted" : "bk-warn"}">${reminded(c) ? "Recordatorio enviado" : "Faltan menos de 48 h: mandá el recordatorio"}</small>` : ""}</div><div class="bk-actions">${due ? `<button class="${reminded(c) ? "ghost-btn" : "primary-btn"}" data-bk-remind="${c.id}">${reminded(c) ? "Recordar de nuevo" : "Recordar"}</button>` : ""}${calendarButton(c)}<button class="ghost-btn" data-bk-suspend="${c.id}">Suspender</button></div>${form}</div>`;
+    return `<div class="bk-row"><div>${sessionLine(c, s)}${due ? `<br><small class="${reminded(c) ? "muted" : "bk-warn"}">${reminded(c) ? "Recordatorio enviado" : "Faltan menos de 48 h: mandá el recordatorio"}</small>` : ""}</div><div class="bk-actions">${due ? `<button class="${reminded(c) ? "ghost-btn" : "primary-btn"}" data-bk-remind="${c.id}">${reminded(c) ? "Recordar de nuevo" : "Recordar"}</button>` : ""}<button class="secondary-btn" data-bk-change="${c.id}" title="Cambiar día, horario o salón (por ejemplo, si lo arreglaste con el cliente por WhatsApp)">Cambiar</button>${calendarButton(c)}<button class="ghost-btn" data-bk-suspend="${c.id}">Suspender</button></div>${form}</div>`;
   }).join("");
 }
 function dayHtml() {
@@ -543,6 +543,7 @@ export function initReservas(dependencies) {
     if (t.hasAttribute("data-bk-gcal-connect")) { deps.connectGoogleCalendar(); return; }
     if (d.bkReject) { openReject(d.bkReject); return; }
     if (d.bkRemind) { sendReminder(d.bkRemind); return; }
+    if (d.bkChange) { deps.openSessionForm(d.bkChange); return; }
     if (d.bkSuspend) { suspendOpen = d.bkSuspend; deps.render(); return; }
     if (d.bkSuspendEvent) { await suspend(d.bkSuspendEvent, SUSPEND_REASONS[0]); deps.render(); return; }
     if (t.hasAttribute("data-bk-suspend-cancel")) { suspendOpen = null; deps.render(); return; }
