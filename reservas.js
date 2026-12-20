@@ -99,6 +99,32 @@ export function sessionSlotInfo(dateStr, salon, time, excludeClientId) {
 export { REASON_TEXT };
 export function pendingRequestFor(clientId) { return requests.find((r) => r.client_id === clientId && r.status === "pending") || null; }
 
+// Pedidos nuevos: los clientes piden desde su link en cualquier momento, así
+// que se vuelven a leer solos (cada 1 minuto con la app abierta, y al volver a
+// la ventana). Solo se redibuja si cambió algo.
+let refreshing = false;
+export async function refreshRequests() {
+  if (refreshing || status !== "ready" || !cloudEnabled || !deps?.isSignedIn()) return;
+  refreshing = true;
+  try {
+    const [ln, rq] = await Promise.all([
+      supabase.from("session_booking_links").select("id,client_id,token,created_at,revoked_at"),
+      supabase.from("session_requests").select("*").in("status", ["pending", "accepted"]).order("created_at"),
+    ]);
+    if (rq.error) return;
+    const sig = (list) => list.map((r) => `${r.id}:${r.status}:${r.applied_at || ""}`).join("|");
+    const changed = sig(rq.data || []) !== sig(requests);
+    if (!ln.error) links = new Map((ln.data || []).filter((l) => !l.revoked_at).map((l) => [l.client_id, l]));
+    if (!changed) return;
+    requests = rq.data || [];
+    await reconcile();
+    // No redibujar si estás escribiendo o con la ventana de rechazo abierta.
+    const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if (!rejectState && !typing) deps.render();
+  } catch (e) { console.warn("reservas: no se pudieron actualizar los pedidos", e); }
+  finally { refreshing = false; }
+}
+
 export async function loadReservas() {
   if (!cloudEnabled || !deps?.isSignedIn()) return;
   status = "loading"; loadError = "";
@@ -471,7 +497,7 @@ export function renderReservas() {
   const pend = requests.filter((r) => r.status === "pending").length;
   const gcalBanner = deps.calendarNeedsReconnect() ? `<div class="panel bk-panel bk-alert"><div class="panel-head"><h2>Reconectá Google Calendar</h2><span class="muted">Para que las sesiones que aprobás se guarden solas en el calendario de fotoyvideojanosquinta@gmail.com hace falta darle permiso de edición (una sola vez).</span></div><div class="bk-actions"><button class="primary-btn" data-bk-gcal-connect>Reconectar Google Calendar</button></div></div>` : "";
   view.innerHTML = `${gcalBanner}${fridayAtRiskHtml()}${notifyHtml()}
-  <div class="panel bk-panel"><div class="panel-head"><h2>Pedidos para aprobar ${pend ? `<b class="bk-count">${pend}</b>` : ""}</h2><span class="muted">${cfg().autoConfirm ? "Confirmación automática activada" : "Los clientes eligen; vos aprobás"}</span></div>${pendingHtml()}</div>
+  <div class="panel bk-panel"><div class="panel-head"><h2>Pedidos para aprobar ${pend ? `<b class="bk-count">${pend}</b>` : ""}</h2><span class="muted">${cfg().autoConfirm ? "Confirmación automática activada" : "Los clientes solicitan; vos aprobás"} · se actualiza solo <button class="ghost-btn" data-bk-refresh title="Buscar pedidos nuevos ahora">↻ Actualizar</button></span></div>${pendingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Próximas sesiones</h2><span class="muted">14 días · recordatorio 48 h</span></div>${upcomingHtml()}</div>
   <div class="panel bk-panel"><div class="panel-head"><h2>Esperando nuevo turno</h2><span class="muted">Sesiones suspendidas</span></div>${waitingRebookHtml()}</div>
   <details class="panel bk-panel"><summary class="panel-head rates-summary"><h2>Bloquear fechas</h2><span class="collapse-icon">▶</span></summary><div class="panel-body">${blockedHtml()}</div></details>
@@ -503,6 +529,9 @@ function saveSettings() {
 
 export function initReservas(dependencies) {
   deps = dependencies;
+  setInterval(() => { if (document.visibilityState === "visible") refreshRequests(); }, 60000);
+  window.addEventListener("focus", () => refreshRequests());
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshRequests(); });
   document.addEventListener("click", async (e) => {
     const cal = e.target.closest("a[data-bk-cal]");
     if (cal) { const c = clientById(cal.dataset.bkCal); setTimeout(() => markCalendar(c), 0); return; }
@@ -539,6 +568,7 @@ export function initReservas(dependencies) {
     if (t.id === "bkBlockAdd") { addBlocked(); return; }
     if (d.bkUnblock) { saveBlocked(cfg().blockedDays.filter((x) => x !== d.bkUnblock)); deps.toast("Día desbloqueado"); return; }
     if (t.hasAttribute("data-bk-reload")) { loadReservas(); return; }
+    if (t.hasAttribute("data-bk-refresh")) { await refreshRequests(); deps.toast("Pedidos actualizados"); deps.render(); return; }
   });
   document.addEventListener("change", (e) => {
     if (e.target.id === "bkDayDate") { dayFilter.date = e.target.value; renderReservas(); }
