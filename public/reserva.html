@@ -106,6 +106,8 @@
   // x.custom: lugar elegido por el cliente (en x.salon va lo que escribió).
   const where = (x) => x.salon === CUSTOM ? (x.place.trim() || (x.coords ? "el punto que marcaste en el mapa" : "el lugar que elijas")) : x.custom ? x.salon : place(x.salon);
   const when = (x) => `${longDate(x.date)} a las ${x.time} h en ${where(x)}`;
+  // Texto al solicitar (pedido de Pablo): "Buscaremos disponibilidad en ese salón para ese día".
+  const lookText = (x) => x?.custom ? "Buscaremos disponibilidad para ese día." : "Buscaremos disponibilidad en ese salón para ese día.";
   const ready = () => Boolean(pick.date && pick.salon && pick.time && accepted && (pick.salon !== CUSTOM || ((pick.place.trim().length >= 5 || pick.coords) && pick.placeOk && !pick.quoting)));
   const isFri = (s) => d12(s).getDay() === 5;
   const COND_NOTE = "Los viernes son turnos condicionales: si se suma un evento en el salón ese día, vamos a tener que reprogramar tu book. Si pasa, te avisamos lo antes posible y elegís otro turno sin costo.";
@@ -129,10 +131,10 @@
     if (done) {
       return `<section class="card status" aria-live="polite"><h2>${done.status === "accepted" ? "¡Listo, tu book quedó reservado!" : "¡Recibimos tu solicitud!"}</h2>
         <p class="summary"><strong>${esc(when(done))}</strong></p>${condNote(done)}${done.travel !== undefined ? travelHtml(done.travel) : ""}${done.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}
-        <p class="muted">${done.status === "accepted" ? "Te escribimos por WhatsApp con la ubicación." : "Todavía no es una reserva: la revisamos y te confirmamos por WhatsApp. Si esa fecha no se puede, te proponemos otras opciones."}</p>
+        <p class="muted">${done.status === "accepted" ? "Te escribimos por WhatsApp con la ubicación." : `${esc(lookText(done))} Todavía no es una reserva: te confirmamos por WhatsApp, y si esa fecha no se puede, te proponemos otras opciones.`}</p>
         <p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
     }
-    if (data.pending) return `<section class="card status"><h2>Tenés una solicitud esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p>${condNote(data.pending)}${data.pending.travel ? travelHtml(data.pending.travel) : ""}${data.pending.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}<p class="muted">Te confirmamos por WhatsApp. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
+    if (data.pending) return `<section class="card status"><h2>Tenés una solicitud esperando confirmación</h2><p class="summary"><strong>${esc(when(data.pending))}</strong></p>${condNote(data.pending)}${data.pending.travel ? travelHtml(data.pending.travel) : ""}${data.pending.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}<p class="muted">${esc(lookText(data.pending))} Te confirmamos por WhatsApp. Si necesitás cambiarlo, escribinos por el grupo de WhatsApp.</p></section>`;
     if (data.session) return `<section class="card status"><h2>Tu book está reservado</h2><p class="summary"><strong>${esc(when(data.session))}</strong></p>${condNote(data.session)}${data.session.custom ? `<p class="note-km">${esc(CUSTOM_TEXT)} ${esc(KM_TEXT)}</p>` : ""}<p class="muted">Si necesitás cambiarlo, escribinos por el grupo de WhatsApp con al menos 48 horas de anticipación.</p></section>`;
     if (data.rejected && !data.suspended) return `<section class="card status"><h2>No pudimos confirmar tu solicitud</h2><p class="summary"><strong>${esc(when(data.rejected))}</strong></p><p class="muted">Perdón. Te escribimos por WhatsApp con otras opciones. Elegí otra fecha abajo y solicitala de nuevo.</p></section>`;
     if (data.suspended) return `<section class="card status"><h2>Tuvimos que reprogramar tu book</h2><p class="muted">Perdón por el cambio. Elegí un nuevo turno abajo, sin costo.</p></section>`;
